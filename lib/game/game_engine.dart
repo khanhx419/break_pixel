@@ -9,6 +9,7 @@ import '../models/pixel_art_data.dart';
 import '../models/game_entities.dart';
 import '../models/upgrade.dart';
 import '../models/fusion_cast.dart';
+import '../models/element_palette.dart';
 import '../core/audio_service.dart';
 import '../core/bounded_list.dart';
 import 'stage_backdrop.dart';
@@ -138,7 +139,7 @@ class GameEngine extends ChangeNotifier {
   double _fireBurstCooldown = 0.0;
   double _lightningCooldown = 0.0;
   double _firestormTimer = 0.0;
-  double _reactionCooldown = 0.0;
+  double _reactionTextCooldown = 0.0;
 
   // Cơ chế nâng cấp: Lướt Húc Chí Mạng, Combo & Cuồng Nộ (Overdrive), Từ Trường & Nội tại Nghề
   bool isDashSmashReady = false;
@@ -187,7 +188,28 @@ class GameEngine extends ChangeNotifier {
 
   // Tầm với vũ khí
   double get totalWeaponRange {
-    return (role.weaponRange + min(rangeUpgradeLevel, 6) * 6.0);
+    return (role.weaponRange + min(rangeUpgradeLevel, 6) * 6.0) *
+        (equippedElements.contains(ElementType.wind) ? 1.15 : 1.0);
+  }
+
+  static const earthQuakeEvery = 4;
+  int _earthCollisionCounter = 0;
+
+  /// Địa: cứ mỗi 4 lần bóng va chạm sẽ tạo chấn động quanh khối bị đập.
+  void _triggerEarthQuake(PixelBlock origin) {
+    final pos = origin.transform.position;
+    impacts.add(
+      ReactionImpact(
+        center: pos,
+        kind: ReactionKind.quake,
+        radius: gridBlockSize * 2.4,
+      ),
+    );
+    screenShake = max(screenShake, 1.6);
+    for (final n in _blocksNear(pos, gridBlockSize * 1.6)) {
+      if (n == origin) continue;
+      _damageRaw(n, elementDamage * 0.6);
+    }
   }
 
   double get normalBallSpeed =>
@@ -301,12 +323,15 @@ class GameEngine extends ChangeNotifier {
       }
       for (final mist in mistZones) {
         mist.center = remap(mist.center);
+        mist.radius *= scale;
       }
       for (final vortex in vortexZones) {
         vortex.center = remap(vortex.center);
+        vortex.radius *= scale;
       }
       for (final cast in fusionCasts) {
         cast.center = remap(cast.center);
+        cast.tile = gridBlockSize;
         cast.board = Rect.fromLTWH(
           gridStartX,
           gridStartY,
@@ -495,6 +520,7 @@ class GameEngine extends ChangeNotifier {
       if (!isLevelCompleted) _resolveFusion(cast);
     }
     fusionCasts.removeWhere((cast) => cast.age >= cast.duration);
+    if (!isLevelCompleted && !isExpanding) _updateScheduledHits(elapsed);
     _hudTimer += elapsed;
     _cameraSettle = max(0, _cameraSettle - elapsed * 1.5);
     _particlesThisFrame = 0;
@@ -531,6 +557,7 @@ class GameEngine extends ChangeNotifier {
     dashCooldown = 0;
     pendingFusion = null;
     fusionCasts.clear();
+    _scheduledHits.clear();
     projectileAimAngle = null;
     _impactCooldown = 0;
     // Collect outstanding rewards before replacing the board.
@@ -553,7 +580,7 @@ class GameEngine extends ChangeNotifier {
     _elementHitTimers.clear();
     impacts.clear();
     _firestormTimer = 0;
-    _fireBurstCooldown = _lightningCooldown = _reactionCooldown = 0;
+    _fireBurstCooldown = _lightningCooldown = _reactionTextCooldown = 0;
     isDashSmashReady = false;
     dashActiveTimer = 0;
     comboCount = 0;
@@ -650,7 +677,7 @@ class GameEngine extends ChangeNotifier {
     // Giảm cooldown các hiệu ứng nguyên tố & cơ chế chiến đấu
     if (_fireBurstCooldown > 0) _fireBurstCooldown -= dt;
     if (_lightningCooldown > 0) _lightningCooldown -= dt;
-    if (_reactionCooldown > 0) _reactionCooldown -= dt;
+    if (_reactionTextCooldown > 0) _reactionTextCooldown -= dt;
     if (_warriorWaveCooldown > 0) _warriorWaveCooldown -= dt;
     if (dashActiveTimer > 0) {
       dashActiveTimer = max(0, dashActiveTimer - dt);
@@ -752,16 +779,18 @@ class GameEngine extends ChangeNotifier {
       vortex.pulse -= dt;
       if (vortex.pulse > 0) continue;
       vortex.pulse += 0.5;
-      for (final block in _blocksNear(vortex.center, 90).take(12)) {
+      for (final block in _nearestAlive(vortex.center, vortex.radius, 10)) {
         lightningArcs.add(
           LightningArc.createZigzag(
             vortex.center,
             block.transform.position,
-            Colors.purpleAccent,
+            ElementPalette.voidDark.light,
           ),
         );
-        block.elementAffinity?.applyShock(1.0);
-        if (block.takeDamage(fusionDamage * 0.22)) _onBlockDestroyed(block);
+        block.elementAffinity
+          ?..applyShock(1.0)
+          ..applyVoid(1.5);
+        _damageRaw(block, fusionDamage * 0.22);
       }
       for (final drop in drops) {
         final offset = vortex.center - drop.transform.position;
@@ -879,10 +908,12 @@ class GameEngine extends ChangeNotifier {
         }
 
         // Gây sát thương va chạm (+ Cú Húc Chí Mạng khi đang Lướt)
-        double collisionDmg =
-            totalDamage *
-            0.8 *
-            (equippedElements.contains(ElementType.earth) ? 1.2 : 1.0);
+        final hasEarth = equippedElements.contains(ElementType.earth);
+        double collisionDmg = totalDamage * 0.8 * (hasEarth ? 1.35 : 1.0);
+        if (hasEarth && ++_earthCollisionCounter >= earthQuakeEvery) {
+          _earthCollisionCounter = 0;
+          _triggerEarthQuake(block);
+        }
         if (race.type == RaceType.yeti) {
           block.elementAffinity?.applyFrost(3.0);
         }
@@ -898,7 +929,7 @@ class GameEngine extends ChangeNotifier {
           );
           floatingTexts.add(
             FloatingText(
-              text: '💥 HÚC PHÁ!',
+              text: 'HÚC PHÁ!',
               x: block.transform.x,
               y: block.transform.y - 14,
               color: Colors.amberAccent,
@@ -1258,101 +1289,43 @@ class GameEngine extends ChangeNotifier {
         block.elementAffinity?.applyWater(4.0);
       }
 
-      // === PHẢN ỨNG NGUYÊN TỐ DÂY CHUYỀN (Melt / Vaporize / Toxic Overload) ===
+      // === ÁP DỤNG CÁC NGUYÊN TỐ CƠ BẢN ===
+      // Statuses coexist; opposing pairs are resolved below as reactions.
       final affinity = block.elementAffinity!;
-      double reactionBonus = 0.0;
-      if (_reactionCooldown <= 0) {
-        if (equippedElements.contains(ElementType.fire) && affinity.isFrozen) {
-          // Tan Chảy (Melt): Lửa + Băng
-          reactionBonus = elementDamage * 0.55;
-          _reactionCooldown = 1.1;
-          shockwaves.add(
-            ShockwaveRing(
-              center: block.transform.position,
-              color: const Color(0xFFFFB74D),
-            ),
-          );
-          floatingTexts.add(
-            FloatingText(
-              text: '🔥❄️ TAN CHẢY!',
-              x: block.transform.x,
-              y: block.transform.y - 12,
-              color: const Color(0xFFFFD54F),
-            ),
-          );
-        } else if (equippedElements.contains(ElementType.water) &&
-            affinity.burnTimer > 0) {
-          // Bốc Hơi (Vaporize): Thủy + Hỏa
-          reactionBonus = elementDamage * 0.45;
-          _reactionCooldown = 1.1;
-          for (final neighbor in _blocksNear(
-            block.transform.position,
-            gridBlockSize * 1.45,
-          )) {
-            neighbor.elementAffinity?.applyWater(3.5);
-          }
-          floatingTexts.add(
-            FloatingText(
-              text: '💧🔥 BỐC HƠI!',
-              x: block.transform.x,
-              y: block.transform.y - 12,
-              color: const Color(0xFF80DEEA),
-            ),
-          );
-        } else if (equippedElements.contains(ElementType.lightning) &&
-            affinity.poisonTimer > 0) {
-          // Quá Tải Độc (Toxic Overload): Lôi + Độc
-          reactionBonus = elementDamage * 0.45;
-          _reactionCooldown = 1.1;
-          for (final neighbor in _blocksNear(
-            block.transform.position,
-            gridBlockSize * 1.5,
-          ).take(3)) {
-            neighbor.elementAffinity?.applyPoison(3.5, elementDamage * 0.22);
-          }
-          floatingTexts.add(
-            FloatingText(
-              text: '⚡☠️ QUÁ TẢI ĐỘC!',
-              x: block.transform.x,
-              y: block.transform.y - 12,
-              color: const Color(0xFFCCFF90),
-            ),
-          );
-        }
-      }
-
-      // === ÁP DỤNG CÁC NGUYÊN TỐ CƠ BẢN (Đã cân bằng tỉ lệ & Cooldown) ===
       if (equippedElements.contains(ElementType.fire)) {
-        block.elementAffinity?.applyFire(3.0, elementDamage * 0.25);
-        // Hỏa Nổ: 5% tỉ lệ và cooldown 1.6s
+        affinity.applyFire(3.0, elementDamage * 0.25);
         if (_fireBurstCooldown <= 0 && _random.nextDouble() < 0.05) {
           _triggerFireBurst(block);
           _fireBurstCooldown = 1.6;
         }
       }
       if (equippedElements.contains(ElementType.frost)) {
-        block.elementAffinity?.applyFrost(4.0);
+        affinity.applyFrost(4.0);
       }
       if (equippedElements.contains(ElementType.poison)) {
-        block.elementAffinity?.applyPoison(4.5, elementDamage * 0.20);
+        affinity.applyPoison(4.5, elementDamage * 0.22);
       }
       if (equippedElements.contains(ElementType.water)) {
-        block.elementAffinity?.applyWater(5.0);
+        affinity.applyWater(5.0);
       }
       if (equippedElements.contains(ElementType.lightning)) {
-        block.elementAffinity?.applyShock(1.5);
-        // Lôi Điện: Giảm tỉ lệ từ 30% xuống 6% và thêm cooldown 2.0s để không spam
+        affinity.applyShock(1.5);
         if (_lightningCooldown <= 0 && _random.nextDouble() < 0.06) {
           _triggerLightningBolt(block);
           _lightningCooldown = 2.0;
         }
       }
-
       if (equippedElements.contains(ElementType.voidDark)) {
-        block.elementAffinity?.applyVoid(3.0);
+        affinity.applyVoid(3.0);
       }
-      if (reactionBonus > 0) {
-        dmg += reactionBonus;
+
+      // === PHẢN ỨNG NGUYÊN TỐ (cooldown riêng mỗi khối) ===
+      if (affinity.reactionCooldown <= 0) {
+        final bonus = _resolveReaction(block, affinity);
+        if (bonus > 0) {
+          dmg += bonus;
+          affinity.reactionCooldown = reactionCooldownPerBlock;
+        }
       }
       if (_impactCooldown <= 0) {
         final type = affinity.isFrozen
@@ -1394,6 +1367,89 @@ class GameEngine extends ChangeNotifier {
     }
   }
 
+  static const reactionCooldownPerBlock = 1.4;
+
+  /// Resolves at most one reaction on [block] and returns its bonus damage.
+  /// Reactions read statuses from any source (weapon, spirits, fusions), so a
+  /// Fire tile hit by Water, or a Frozen tile hit by Fire, always pays off.
+  double _resolveReaction(PixelBlock block, ElementAffinityComponent a) {
+    final pos = block.transform.position;
+    final burning = a.burnTimer > 0;
+    final poisoned = a.poisonTimer > 0;
+    final shocked = a.shockTimer > 0;
+    if (a.isFrozen && burning) {
+      // Tan Chảy: tiêu Băng + Lửa, nổ hơi nóng
+      a
+        ..clearFrozen()
+        ..clearBurn();
+      _reactionFx(pos, ReactionKind.melt, 'TAN CHẢY');
+      return elementDamage * 0.8;
+    }
+    if (a.isSoaked && burning) {
+      // Bốc Hơi: tiêu Lửa, hơi nước làm ướt các ô kề
+      a.clearBurn();
+      for (final n in _blocksNear(pos, gridBlockSize * 1.45)) {
+        n.elementAffinity?.applyWater(3.5);
+      }
+      _reactionFx(pos, ReactionKind.vaporize, 'BỐC HƠI');
+      return elementDamage * 0.6;
+    }
+    if (poisoned && shocked) {
+      // Quá Tải Độc: lan độc sang 3 ô kề
+      for (final n in _blocksNear(pos, gridBlockSize * 1.5).take(4)) {
+        if (n == block) continue;
+        n.elementAffinity?.applyPoison(3.5, elementDamage * 0.22);
+      }
+      _reactionFx(pos, ReactionKind.overload, 'QUÁ TẢI ĐỘC');
+      return elementDamage * 0.55;
+    }
+    if (a.isSoaked && shocked) {
+      // Điện Ướt: sét nhảy sang tối đa 2 ô ướt kề
+      int hops = 0;
+      for (final n in _blocksNear(pos, gridBlockSize * 1.5)) {
+        if (n == block || !(n.elementAffinity?.isSoaked ?? false)) continue;
+        lightningArcs.add(
+          LightningArc.createZigzag(
+            pos,
+            n.transform.position,
+            ElementPalette.lightning.mid,
+          ),
+        );
+        _damageRaw(n, elementDamage * 0.4);
+        if (++hops >= 2) break;
+      }
+      _reactionFx(pos, ReactionKind.electrocharge, 'ĐIỆN ƯỚT');
+      return elementDamage * 0.35;
+    }
+    return 0;
+  }
+
+  /// How often each reaction fired this run (HUD/tests/balance tuning).
+  final Map<ReactionKind, int> reactionStats = {};
+
+  void _reactionFx(Offset pos, ReactionKind kind, String label) {
+    reactionStats[kind] = (reactionStats[kind] ?? 0) + 1;
+    impacts.add(ReactionImpact(center: pos, kind: kind, radius: gridBlockSize * 2.2));
+    if (_reactionTextCooldown <= 0) {
+      floatingTexts.add(
+        FloatingText(
+          text: label,
+          x: pos.dx,
+          y: pos.dy - 12,
+          color: ReactionImpact.paletteOf(kind).light,
+        ),
+      );
+      _reactionTextCooldown = 0.45;
+    }
+  }
+
+  /// Direct damage that skips weapon-hit side effects (no status, no combo).
+  void _damageRaw(PixelBlock block, double dmg) {
+    if (block.health!.isDestroyed) return;
+    block.hitFlashTimer = max(block.hitFlashTimer, 0.08);
+    if (block.takeDamage(dmg)) _onBlockDestroyed(block);
+  }
+
   void _registerCombatKill(PixelBlock block) {
     comboCount++;
     comboTimer = 2.6;
@@ -1423,7 +1479,7 @@ class GameEngine extends ChangeNotifier {
     );
     floatingTexts.add(
       FloatingText(
-        text: '⚡ CUỒNG NỘ QUÁ TẢI!',
+        text: 'CUỒNG NỘ QUÁ TẢI!',
         x: player.transform.x,
         y: player.transform.y - 24,
         color: Colors.amberAccent,
@@ -1444,7 +1500,7 @@ class GameEngine extends ChangeNotifier {
         );
         floatingTexts.add(
           FloatingText(
-            text: '💥 TINH THỂ NỔ!',
+            text: 'TINH THỂ NỔ!',
             x: block.transform.x,
             y: block.transform.y - 14,
             color: const Color(0xFFFFB74D),
@@ -1466,7 +1522,7 @@ class GameEngine extends ChangeNotifier {
         addExp(20);
         floatingTexts.add(
           FloatingText(
-            text: '⚡ HỒI NĂNG LƯỢNG!',
+            text: 'HỒI NĂNG LƯỢNG!',
             x: block.transform.x,
             y: block.transform.y - 14,
             color: Colors.cyanAccent,
@@ -1476,7 +1532,7 @@ class GameEngine extends ChangeNotifier {
         magnetSurgeTimer = 4.0;
         floatingTexts.add(
           FloatingText(
-            text: '🧲 TỪ TRƯỜNG TOÀN BẢN ĐỒ!',
+            text: 'TỪ TRƯỜNG TOÀN BẢN ĐỒ!',
             x: block.transform.x,
             y: block.transform.y - 14,
             color: const Color(0xFFFDE047),
@@ -1494,7 +1550,7 @@ class GameEngine extends ChangeNotifier {
         }
         floatingTexts.add(
           FloatingText(
-            text: '🔥 CỔ NGỮ CUỒNG NỘ!',
+            text: 'CỔ NGỮ CUỒNG NỘ!',
             x: block.transform.x,
             y: block.transform.y - 14,
             color: const Color(0xFFF472B6),
@@ -1505,36 +1561,47 @@ class GameEngine extends ChangeNotifier {
     }
   }
 
-  // Cập nhật vòng xoáy Bão Lửa (Firestorm) quét quanh bóng
+  // Bão Lửa: nhịp 0,25s, tối đa 8 khối gần nhất mỗi nhịp (không quét cả bàn mỗi frame)
+  static const firestormTick = 0.25;
+  static const firestormTargetsPerTick = 8;
+  double _firestormTickTimer = 0;
+
   void _updateFirestormAura(double dt) {
+    _firestormTickTimer -= dt;
+    if (_firestormTickTimer > 0) return;
+    _firestormTickTimer += firestormTick;
     final center = player.transform.position;
-    for (final b in _blocksNear(center, 75)) {
-      {
-        b.elementAffinity?.applyFire(2.0, elementDamage * 0.3);
-        final killed = b.takeDamage(elementDamage * 0.5 * dt);
-        if (killed) _onBlockDestroyed(b);
-      }
+    for (final b in _nearestAlive(
+      center,
+      firestormAuraReach,
+      firestormTargetsPerTick,
+    )) {
+      b.elementAffinity?.applyFire(2.0, elementDamage * 0.3);
+      _damageRaw(b, fusionDamage * 0.09);
     }
   }
 
   void _triggerFireBurst(PixelBlock origin) {
     floatingTexts.add(
       FloatingText(
-        text: '🔥 HỎA NỔ!',
+        text: 'HỎA NỔ!',
         x: origin.transform.x,
         y: origin.transform.y - 12,
         color: Colors.deepOrangeAccent,
       ),
     );
-    for (final b in blocks) {
-      if (b == origin || b.health!.isDestroyed) continue;
-      if ((b.transform.position - origin.transform.position).distance < 60) {
-        final killed = b.takeDamage(elementDamage * 0.5);
-        b.elementAffinity?.applyFire(2.5, elementDamage * 0.25);
-        if (killed) {
-          _onBlockDestroyed(b);
-        }
-      }
+    impacts.add(
+      ElementImpact(
+        center: origin.transform.position,
+        element: ElementType.fire,
+        radius: 60,
+        duration: 0.45,
+      ),
+    );
+    for (final b in _blocksNear(origin.transform.position, 60)) {
+      if (b == origin) continue;
+      b.elementAffinity?.applyFire(2.5, elementDamage * 0.25);
+      _damageRaw(b, elementDamage * 0.5);
     }
   }
 
@@ -1544,12 +1611,12 @@ class GameEngine extends ChangeNotifier {
       LightningArc.createZigzag(
         player.transform.position,
         target.transform.position,
-        Colors.amberAccent,
+        ElementPalette.lightning.mid,
       ),
     );
     floatingTexts.add(
       FloatingText(
-        text: '⚡ LÔI ĐIỆN!',
+        text: 'LÔI ĐIỆN!',
         x: target.transform.x,
         y: target.transform.y - 10,
         color: Colors.amberAccent,
@@ -1563,7 +1630,7 @@ class GameEngine extends ChangeNotifier {
           LightningArc.createZigzag(
             target.transform.position,
             b.transform.position,
-            Colors.yellowAccent,
+            ElementPalette.lightning.light,
           ),
         );
         final killed = b.takeDamage(elementDamage * 0.7);
@@ -1576,309 +1643,273 @@ class GameEngine extends ChangeNotifier {
     }
   }
 
+  // ===================== DUNG HỢP =====================
+  // Ngân sách: ~28 fD cho chiêu không điều kiện, ~36 fD cho chiêu cần trạng
+  // thái chuẩn bị trước (fD = fusionDamage, ước tính trên cụm khối dày).
+  // Khối được ngắm luôn trúng đòn; các khối khác trúng trễ theo hình ảnh.
+
+  final List<_ScheduledHit> _scheduledHits = [];
+
+  double _reach(ElementType type) => FusionCast.reachTiles(type) * gridBlockSize;
+  double get firestormAuraReach => FusionCast.firestormAuraTiles * gridBlockSize;
+
+  void _schedule(PixelBlock block, double delay, void Function(PixelBlock) hit) {
+    if (delay <= 0) {
+      if (!block.health!.isDestroyed) hit(block);
+    } else {
+      _scheduledHits.add(_ScheduledHit(block, delay, hit));
+    }
+  }
+
+  void _updateScheduledHits(double dt) {
+    if (_scheduledHits.isEmpty) return;
+    final due = <_ScheduledHit>[];
+    _scheduledHits.removeWhere((h) {
+      h.delay -= dt;
+      if (h.delay > 0) return false;
+      due.add(h);
+      return true;
+    });
+    for (final h in due) {
+      if (!h.block.health!.isDestroyed) h.hit(h.block);
+    }
+  }
+
+  List<PixelBlock> _nearestAlive(Offset center, double radius, int limit) {
+    final list = _blocksNear(center, radius).toList()
+      ..sort(
+        (x, y) => (x.transform.position - center).distanceSquared.compareTo(
+          (y.transform.position - center).distanceSquared,
+        ),
+      );
+    return list.take(limit).toList();
+  }
+
+  /// Nhiễm Điện (Thủy + Lôi): sét lan theo mạng ô ướt, ~30ms mỗi bước nhảy.
   void _triggerChainLightning(PixelBlock origin) {
     AudioService.playLightning();
-    final visited = <PixelBlock>{origin};
+    final palette = ElementPalette.of(ElementType.chainLightning);
+    final depth = <PixelBlock, int>{origin: 0};
     final queue = <PixelBlock>[origin];
-    for (
-      int i = 0;
-      i < queue.length && visited.length <= maxChainTargets;
-      i++
-    ) {
+    _schedule(origin, 0, (b) {
+      b.elementAffinity?.applyShock(1.5);
+      _damageRaw(b, fusionDamage * 0.9);
+    });
+    for (int i = 0; i < queue.length && depth.length < maxChainTargets; i++) {
       final from = queue[i];
       for (final block in _blocksNear(
         from.transform.position,
         gridBlockSize * 1.5,
       )) {
-        if (visited.length >= maxChainTargets) break;
-        if (visited.contains(block) ||
-            block.health!.isDestroyed ||
+        if (depth.length >= maxChainTargets) break;
+        if (depth.containsKey(block) ||
             !(block.elementAffinity?.isSoaked ?? false)) {
           continue;
         }
-        if ((block.transform.position - from.transform.position).distance >
-            gridBlockSize * 1.5) {
-          continue;
-        }
-        visited.add(block);
+        final d = depth[from]! + 1;
+        depth[block] = d;
         queue.add(block);
-        lightningArcs.add(
-          LightningArc.createZigzag(
-            from.transform.position,
-            block.transform.position,
-            Colors.yellowAccent,
-          ),
-        );
-        block.elementAffinity?.applyShock(1.5);
-        if (block.takeDamage(fusionDamage * 0.9)) _onBlockDestroyed(block);
+        final start = from.transform.position;
+        _schedule(block, (d - 1) * 0.03, (b) {
+          lightningArcs.add(
+            LightningArc.createZigzag(start, b.transform.position, palette.mid),
+          );
+          b.elementAffinity?.applyShock(1.5);
+          _damageRaw(b, fusionDamage * 0.9);
+        });
       }
+    }
+    if (depth.length == 1) {
+      // Không có mạng dẫn: vẫn phóng một tia để thấy chiêu đã nổ.
+      lightningArcs.add(
+        LightningArc.createZigzag(
+          player.transform.position,
+          origin.transform.position,
+          palette.mid,
+        ),
+      );
     }
   }
 
-  // === BÃO LỬA (Firestorm) — Hỏa + Phong: Lốc xoáy lửa thiêu rụi các khối quanh bóng ===
+  /// Bão Lửa (Hỏa + Phong): bùng nổ quanh bóng, rồi aura 4 giây có giới hạn.
   void _triggerFirestorm() {
     final center = player.transform.position;
-    floatingTexts.add(
-      FloatingText(
-        text: '🌪🔥 BÃO LỬA!',
-        x: center.dx,
-        y: center.dy - 20,
-        color: Colors.orange,
-      ),
-    );
+    final reach = _reach(ElementType.firestorm);
     shockwaves.add(
-      ShockwaveRing(center: center, color: Colors.deepOrangeAccent),
+      ShockwaveRing(center: center, color: ElementPalette.fire.mid)
+        ..maxRadius = reach,
     );
-    int count = 0;
-    for (final b in blocks) {
-      if (b.health!.isDestroyed) continue;
-      if ((b.transform.position - center).distance < 90) {
-        b.elementAffinity?.applyFire(3.5, fusionDamage * 0.35);
-        final killed = b.takeDamage(fusionDamage * 0.4);
-        if (killed) _onBlockDestroyed(b);
-        count++;
-        if (count >= 10) break;
-      }
+    for (final b in _nearestAlive(center, reach, 12)) {
+      final dist = (b.transform.position - center).distance;
+      _schedule(b, dist / (25 * gridBlockSize), (b) {
+        b.elementAffinity?.applyFire(3.0, fusionDamage * 0.25);
+        _damageRaw(b, fusionDamage * 0.45);
+      });
     }
     _firestormTimer = 4.0;
+    _firestormTickTimer = 0;
   }
 
-  // === BĂNG VĨNH CỬU (Permafrost) — Thủy + Băng: Đóng băng tức thì cụm khối ===
+  /// Băng Vĩnh Cửu (Thủy + Băng): đóng băng giòn (+50%) 14 ô và gây sát thương.
   void _triggerPermafrost(PixelBlock origin) {
-    impacts.add(
-      ElementImpact(
-        center: origin.transform.position,
-        element: ElementType.frost,
-        radius: 55,
-        duration: 0.6,
-      ),
-    );
-    floatingTexts.add(
-      FloatingText(
-        text: '❄️ BĂNG VĨNH CỬU!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.cyan,
-      ),
-    );
+    final pos = origin.transform.position;
+    final reach = _reach(ElementType.permafrost);
     shockwaves.add(
-      ShockwaveRing(
-        center: origin.transform.position,
-        color: Colors.cyanAccent,
-      ),
+      ShockwaveRing(center: pos, color: ElementPalette.frost.light)
+        ..maxRadius = reach,
     );
-    int count = 0;
-    for (final b in blocks) {
-      if (b.health!.isDestroyed) continue;
-      if ((b.transform.position - origin.transform.position).distance < 80) {
-        b.elementAffinity?.applyFrost(6.0);
-        b.elementAffinity?.applyWater(4.0);
-        count++;
-        if (count >= 8) break;
-      }
+    final targets = {origin, ..._nearestAlive(pos, reach, 14)};
+    for (final b in targets.take(14)) {
+      final dist = (b.transform.position - pos).distance;
+      _schedule(b, dist / (18.5 * gridBlockSize), (b) {
+        b.elementAffinity
+          ?..applyFrost(6.0, brittle: true)
+          ..applyWater(4.0);
+        _damageRaw(b, fusionDamage * 0.8);
+      });
     }
   }
 
-  // === SIÊU DẪN (Superconductor) — Băng + Lôi: Phóng điện trường lạnh nổ lan xuyên giáp ===
+  /// Siêu Dẫn (Băng + Lôi): 12 ô, khối đang đông bị vỡ băng thêm 8% HP tối đa.
   void _triggerSuperconductor(PixelBlock origin) {
     AudioService.playLightning();
-    floatingTexts.add(
-      FloatingText(
-        text: '⚡❄️ SIÊU DẪN!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.lightBlueAccent,
-      ),
-    );
-    int count = 0;
-    for (final b in blocks) {
-      if (b == origin || b.health!.isDestroyed) continue;
-      if ((b.transform.position - origin.transform.position).distance < 90) {
+    final pos = origin.transform.position;
+    final palette = ElementPalette.of(ElementType.superconductor);
+    final targets = {
+      origin,
+      ..._nearestAlive(pos, _reach(ElementType.superconductor), 12),
+    };
+    for (final b in targets.take(12)) {
+      if (b != origin) {
         lightningArcs.add(
-          LightningArc.createZigzag(
-            origin.transform.position,
-            b.transform.position,
-            Colors.lightBlueAccent,
+          LightningArc.createZigzag(pos, b.transform.position, palette.mid),
+        );
+      }
+      final a = b.elementAffinity!;
+      // Vỡ Băng: "bỏ qua phòng thủ" = sát thương theo % HP tối đa.
+      final shatter = a.isFrozen ? b.health!.maxHp * 0.08 : 0.0;
+      a
+        ..applyFrost(3.0)
+        ..applyShock(2.0);
+      _damageRaw(b, fusionDamage * 1.0);
+      if (shatter > 0 && !b.health!.isDestroyed) {
+        if (b.health!.takeDamage(shatter)) _onBlockDestroyed(b);
+        impacts.add(
+          ElementImpact(
+            center: b.transform.position,
+            element: ElementType.frost,
+            radius: gridBlockSize * 1.2,
           ),
         );
-        b.elementAffinity?.applyFrost(3.0);
-        b.elementAffinity?.applyShock(2.0);
-        final killed = b.takeDamage(fusionDamage * 1.0);
-        if (killed) _onBlockDestroyed(b);
-        count++;
-        if (count >= 6) break;
       }
     }
   }
 
-  // === KHÍ NỔ (Explosive Gas) — Độc + Hỏa: Nổ diện rộng khi Độc và Lửa chạm nhau ===
+  /// Khí Nổ (Độc + Hỏa): nổ r100, giảm theo khoảng cách, tối đa 28 ô.
   void _triggerExplosiveGas(PixelBlock origin) {
-    impacts.add(
-      ElementImpact(
-        center: origin.transform.position,
-        element: ElementType.poison,
-        radius: 62,
-        duration: 0.6,
-      ),
-    );
-    floatingTexts.add(
-      FloatingText(
-        text: '💥☠️ KHÍ NỔ!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.limeAccent,
-      ),
-    );
+    final pos = origin.transform.position;
+    final reach = _reach(ElementType.explosiveGas);
     shockwaves.add(
-      ShockwaveRing(center: origin.transform.position, color: Colors.lime),
+      ShockwaveRing(center: pos, color: ElementPalette.poison.light)
+        ..maxRadius = reach,
     );
     screenShake = max(screenShake, 3.0);
-    for (final b in blocks) {
-      if (b.health!.isDestroyed) continue;
-      final dist = (b.transform.position - origin.transform.position).distance;
-      if (dist < 100) {
-        final dmgFalloff = 1.0 - (dist / 100.0);
-        final killed = b.takeDamage(fusionDamage * 1.3 * dmgFalloff);
+    final targets = {origin, ..._nearestAlive(pos, reach, 28)};
+    for (final b in targets.take(28)) {
+      final dist = (b.transform.position - pos).distance;
+      final falloff = (1.0 - dist / reach).clamp(0.25, 1.0);
+      _schedule(b, dist / (32 * gridBlockSize), (b) {
         b.elementAffinity?.applyFire(2.0, fusionDamage * 0.25);
-        if (killed) _onBlockDestroyed(b);
-      }
+        _damageRaw(b, fusionDamage * 1.3 * falloff);
+      });
     }
   }
 
-  // === AXIT ĂN MÒN (Acid Melt) — Độc + Thủy: Tan chảy thanh HP tối đa của khối ===
+  /// Axit (Độc + Thủy): 20% HP tối đa sát thương thật cho 12 ô, ăn mòn 1 lần.
   void _triggerAcidMelt(PixelBlock target) {
-    impacts.add(
-      ElementImpact(
-        center: target.transform.position,
-        element: ElementType.poison,
-        radius: 28,
-        duration: 0.6,
-      ),
-    );
-    floatingTexts.add(
-      FloatingText(
-        text: '🧪 AXIT!',
-        x: target.transform.x,
-        y: target.transform.y - 10,
-        color: Colors.greenAccent,
-      ),
-    );
-    for (final block in _blocksNear(
-      target.transform.position,
-      gridBlockSize * 1.6,
-    ).take(9)) {
-      if (!block.isCorroded) {
-        block.isCorroded = true;
-        block.health!.maxHp *= 0.75;
-        block.health!.currentHp = min(
-          block.health!.currentHp,
-          block.health!.maxHp,
-        );
-      }
-      block.elementAffinity?.applyPoison(5, fusionDamage * 0.25);
+    final pos = target.transform.position;
+    final targets = {
+      target,
+      ..._nearestAlive(pos, _reach(ElementType.acidMelt), 12),
+    };
+    for (final block in targets.take(12)) {
+      final dist = (block.transform.position - pos).distance;
+      _schedule(block, dist / (21 * gridBlockSize), (block) {
+        final trueDamage = block.health!.maxHp * 0.2;
+        if (!block.isCorroded) {
+          block.isCorroded = true;
+          block.health!.maxHp *= 0.75;
+          block.health!.currentHp = min(
+            block.health!.currentHp,
+            block.health!.maxHp,
+          );
+        }
+        block.elementAffinity?.applyPoison(5, fusionDamage * 0.25);
+        block.hitFlashTimer = 0.1;
+        if (block.health!.takeDamage(trueDamage)) _onBlockDestroyed(block);
+      });
     }
   }
 
-  // === LỞ TUYẾT (Avalanche) — Băng + Địa: Sóng tuyết càn quét cả hàng pixel ===
+  /// Lở Tuyết (Băng + Địa): sóng tuyết lan dọc hàng từ điểm ngắm ra hai phía.
   void _triggerAvalanche(PixelBlock origin) {
-    impacts.add(
-      ElementImpact(
-        center: origin.transform.position,
-        element: ElementType.frost,
-        radius: 70,
-        duration: 0.6,
-      ),
-    );
     shockwaves.add(
       ShockwaveRing(center: origin.transform.position, color: Colors.white),
     );
-    floatingTexts.add(
-      FloatingText(
-        text: '🏔️ LỞ TUYẾT!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.white,
-      ),
-    );
     screenShake = max(screenShake, 3.5);
     for (final b in blocks) {
-      if (b.health!.isDestroyed) continue;
-      if (b.row == origin.row) {
+      if (b.health!.isDestroyed || b.row != origin.row) continue;
+      final dist = (b.transform.x - origin.transform.x).abs();
+      _schedule(b, dist / (FusionCast.avalancheTilesPerSecond * gridBlockSize), (b) {
         b.elementAffinity?.applyFrost(2.5);
-        final killed = b.takeDamage(fusionDamage * 0.85);
-        if (killed) _onBlockDestroyed(b);
-      }
+        _damageRaw(b, fusionDamage * 0.85);
+      });
     }
   }
 
-  // === HỐ ĐEN LÔI ĐÌNH (Void Vortex) — Bóng Tối + Lôi: Hút tụ khối và giật sét ===
+  /// Hố Đen Lôi Đình (Bóng Tối + Lôi): trường 2,5s, gắn Hắc ấn để kết liễu.
   void _triggerVoidVortex(PixelBlock origin) {
-    vortexZones.add(VoidVortexZone(origin.transform.position));
+    final pos = origin.transform.position;
+    final reach = _reach(ElementType.voidVortex);
+    vortexZones.add(VoidVortexZone(pos)..radius = reach);
     AudioService.playLightning();
-    floatingTexts.add(
-      FloatingText(
-        text: '🌀⚡ HỐ ĐEN!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.deepPurpleAccent,
-      ),
-    );
     shockwaves.add(
-      ShockwaveRing(
-        center: origin.transform.position,
-        color: Colors.deepPurple,
-      ),
+      ShockwaveRing(center: pos, color: ElementPalette.voidDark.mid)
+        ..maxRadius = reach,
     );
-    int count = 0;
-    for (final b in blocks) {
-      if (b == origin || b.health!.isDestroyed) continue;
-      if ((b.transform.position - origin.transform.position).distance < 90) {
+    final targets = {origin, ..._nearestAlive(pos, reach, 8)};
+    for (final b in targets.take(8)) {
+      if (b != origin) {
         lightningArcs.add(
           LightningArc.createZigzag(
-            origin.transform.position,
+            pos,
             b.transform.position,
-            Colors.purpleAccent,
+            ElementPalette.voidDark.light,
           ),
         );
-        b.elementAffinity?.applyShock(2.0);
-        final killed = b.takeDamage(fusionDamage * 0.85);
-        if (killed) _onBlockDestroyed(b);
-        count++;
-        if (count >= 7) break;
       }
+      b.elementAffinity
+        ?..applyShock(2.0)
+        ..applyVoid(3.0);
+      _damageRaw(b, fusionDamage * 0.75);
     }
   }
 
-  // === DUNG NHAM (Lava Burst) — Hỏa + Địa: Bắn tàn nham nóng chảy ===
+  /// Dung Nham (Hỏa + Địa): nổ r64, bỏng 0,25 fD/s trong 4 giây.
   void _triggerLavaBurst(PixelBlock origin) {
-    impacts.add(
-      ElementImpact(
-        center: origin.transform.position,
-        element: ElementType.fire,
-        radius: 52,
-        duration: 0.6,
-      ),
-    );
-    floatingTexts.add(
-      FloatingText(
-        text: '🌋 DUNG NHAM!',
-        x: origin.transform.x,
-        y: origin.transform.y - 15,
-        color: Colors.redAccent,
-      ),
-    );
+    final pos = origin.transform.position;
+    final reach = _reach(ElementType.lavaBurst);
     shockwaves.add(
-      ShockwaveRing(center: origin.transform.position, color: Colors.red),
+      ShockwaveRing(center: pos, color: ElementPalette.fire.mid)
+        ..maxRadius = reach,
     );
     screenShake = max(screenShake, 2.8);
-    for (final b in blocks) {
-      if (b.health!.isDestroyed) continue;
-      final dist = (b.transform.position - origin.transform.position).distance;
-      if (dist < 80) {
-        b.elementAffinity?.applyFire(4.0, fusionDamage * 0.4);
-        final killed = b.takeDamage(fusionDamage * 0.55);
-        if (killed) _onBlockDestroyed(b);
-      }
+    for (final b in {origin, ..._blocksNear(pos, reach)}) {
+      final dist = (b.transform.position - pos).distance;
+      _schedule(b, dist / (23 * gridBlockSize), (b) {
+        b.elementAffinity?.applyFire(4.0, fusionDamage * 0.25);
+        _damageRaw(b, fusionDamage * 0.7);
+      });
     }
   }
 
@@ -2034,7 +2065,7 @@ class GameEngine extends ChangeNotifier {
             harvestHasteTimer = 3.0;
             floatingTexts.add(
               FloatingText(
-                text: '🌾 MÙA VÀNG!',
+                text: 'MÙA VÀNG!',
                 x: pCenter.dx,
                 y: pCenter.dy - 18,
                 color: Colors.amberAccent,
@@ -2270,6 +2301,7 @@ class GameEngine extends ChangeNotifier {
           : target.transform.position,
       color: fusionData!.color,
       targetId: target.id,
+      tile: gridBlockSize,
       board: Rect.fromLTWH(
         gridStartX,
         gridStartY,
@@ -2293,7 +2325,11 @@ class GameEngine extends ChangeNotifier {
     switch (cast.type) {
       case ElementType.mist:
         mistZones.add(
-          MistZone(center: cast.center, damagePerSec: fusionDamage * 0.3),
+          MistZone(
+            center: cast.center,
+            radius: _reach(ElementType.mist),
+            damagePerSec: fusionDamage * 0.38,
+          ),
         );
       case ElementType.chainLightning:
         _triggerChainLightning(origin);
@@ -2562,6 +2598,7 @@ class GameEngine extends ChangeNotifier {
         a.soakedTimer,
         a.shockTimer,
         a.voidTimer,
+        a.brittleTimer,
       ];
     }).toList(),
     'ball': [
@@ -2645,6 +2682,9 @@ class GameEngine extends ChangeNotifier {
       a.isSoaked = a.soakedTimer > 0;
       a.shockTimer = numAt(values, 9);
       a.voidTimer = numAt(values, 10);
+      a.brittleTimer = values.length > 11 && a.isFrozen
+          ? min(a.frozenTimer, numAt(values, 11))
+          : 0;
     }
     final ball = data['ball'] as List;
     player.transform.position = Offset(
@@ -2711,6 +2751,7 @@ class GameEngine extends ChangeNotifier {
               .firstWhere((e) => e.type == type)
               .color,
           targetId: target.id,
+          tile: gridBlockSize,
           board: Rect.fromLTWH(
             gridStartX,
             gridStartY,
@@ -2723,4 +2764,11 @@ class GameEngine extends ChangeNotifier {
     }
     _handleBallBorderCollision();
   }
+}
+
+class _ScheduledHit {
+  final PixelBlock block;
+  double delay;
+  final void Function(PixelBlock) hit;
+  _ScheduledHit(this.block, this.delay, this.hit);
 }

@@ -84,44 +84,54 @@ enum ElementType {
 }
 
 /// Thuộc tính tương tác nguyên tố
+///
+/// Statuses never cancel each other here: one hit carrying Fire + Water (or
+/// Fire + Frost) keeps both. Opposing statuses are resolved by the engine as
+/// elemental reactions, which reward the combo instead of wasting it.
 class ElementAffinityComponent {
+  static const frozenBonus = 0.25;
+  static const brittleBonus = 0.25;
+  static const shockBonus = 0.25;
+
   double burnTimer = 0; // Thời gian bị cháy
   double burnDps = 0;
   bool isSoaked = false; // Đang bị ướt
   double soakedTimer = 0;
-  bool isFrozen = false; // Đang bị đóng băng (giòn, x1.5-x2 damage)
+  bool isFrozen = false; // Đông cứng: +25% sát thương nhận vào
   double frozenTimer = 0;
+  double brittleTimer = 0; // Giòn (Băng Vĩnh Cửu): thêm +25%
   double poisonTimer = 0; // Bị nhiễm độc
   double poisonDps = 0;
   double voidTimer = 0;
+  double shockTimer = 0; // Bị giật điện / nhiễm sét
+  double reactionCooldown = 0; // Hồi phản ứng riêng của từng khối
+
+  bool get isBrittle => brittleTimer > 0;
+
   double get damageMultiplier =>
-      1 + (isFrozen ? 0.5 : 0) + (shockTimer > 0 ? 0.25 : 0);
+      1 +
+      (isFrozen ? frozenBonus : 0) +
+      (isFrozen && isBrittle ? brittleBonus : 0) +
+      (shockTimer > 0 ? shockBonus : 0);
 
   void applyVoid(double duration) {
     voidTimer = math.max(voidTimer, duration);
   }
 
-  double shockTimer = 0; // Bị giật điện / nhiễm sét
-
   void applyFire(double duration, double dps) {
     burnDps = burnTimer > 0 ? math.max(burnDps, dps) : dps;
     burnTimer = math.max(burnTimer, duration);
-    if (isFrozen) {
-      isFrozen = false;
-      frozenTimer = 0;
-    }
   }
 
   void applyWater(double duration) {
     isSoaked = true;
-    soakedTimer = duration;
-    burnTimer = 0; // Nước dập tắt lửa
+    soakedTimer = math.max(soakedTimer, duration);
   }
 
-  void applyFrost(double duration) {
+  void applyFrost(double duration, {bool brittle = false}) {
     isFrozen = true;
-    frozenTimer = duration;
-    burnTimer = 0;
+    frozenTimer = math.max(frozenTimer, duration);
+    if (brittle) brittleTimer = math.max(brittleTimer, duration);
   }
 
   void applyPoison(double duration, double dps) {
@@ -130,7 +140,17 @@ class ElementAffinityComponent {
   }
 
   void applyShock(double duration) {
-    shockTimer = duration;
+    shockTimer = math.max(shockTimer, duration);
+  }
+
+  void clearFrozen() {
+    isFrozen = false;
+    frozenTimer = 0;
+    brittleTimer = 0;
+  }
+
+  void clearBurn() {
+    burnTimer = 0;
   }
 
   void update(double dt) {
@@ -142,10 +162,12 @@ class ElementAffinityComponent {
     }
     if (frozenTimer > 0) {
       frozenTimer -= dt;
-      if (frozenTimer <= 0) isFrozen = false;
+      if (frozenTimer <= 0) clearFrozen();
     }
+    if (brittleTimer > 0) brittleTimer -= dt;
     if (poisonTimer > 0) poisonTimer -= dt;
     if (shockTimer > 0) shockTimer -= dt;
+    if (reactionCooldown > 0) reactionCooldown -= dt;
   }
 }
 

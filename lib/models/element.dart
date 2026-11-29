@@ -40,7 +40,7 @@ class ElementData {
     ElementData(
       type: ElementType.wind,
       name: 'Phong (Wind)',
-      description: 'Tăng 25% tốc xoay vũ khí; Tộc Elf nhận 35%.',
+      description: 'Tăng 25% tốc xoay (Elf 35%) và +15% tầm vũ khí.',
       icon: Icons.air,
       color: Colors.tealAccent,
     ),
@@ -48,7 +48,7 @@ class ElementData {
       type: ElementType.lightning,
       name: 'Lôi (Lightning)',
       description:
-          'Khối nhiễm điện nhận thêm 25% sát thương; sét lan 6%, hồi 2 giây.',
+          'Khối nhiễm điện nhận thêm 25% sát thương; sét lan 6%, hồi 2 giây. Gặp khối ướt tạo Điện Ướt.',
       icon: Icons.bolt,
       color: Colors.amberAccent,
     ),
@@ -56,14 +56,14 @@ class ElementData {
       type: ElementType.earth,
       name: 'Địa (Earth)',
       description:
-          'Tăng 20% sát thương va chạm của bóng; kết hợp với Băng hoặc Hỏa.',
+          'Tăng 35% sát thương va chạm; mỗi 4 lần va chạm tạo chấn động quanh khối.',
       icon: Icons.landscape,
       color: Colors.brown,
     ),
     ElementData(
       type: ElementType.frost,
       name: 'Băng (Frost)',
-      description: 'Đông cứng khối pixel, giảm khả năng chống chịu khiến pixel giòn x1.5 sát thương.',
+      description: 'Đông cứng khối: nhận thêm 25% sát thương. Gặp Lửa tạo Tan Chảy.',
       icon: Icons.ac_unit,
       color: Colors.cyanAccent,
     ),
@@ -71,14 +71,14 @@ class ElementData {
       type: ElementType.poison,
       name: 'Độc (Poison)',
       description:
-          'Ăn mòn HP liên tục trong 4,5 giây; tái áp dụng không cộng dồn DPS.',
+          'Ăn mòn HP liên tục trong 4,5 giây; gặp Lôi tạo Quá Tải Độc lan sang ô kề.',
       icon: Icons.coronavirus,
       color: Colors.lightGreenAccent,
     ),
     ElementData(
       type: ElementType.voidDark,
       name: 'Bóng Tối (Void)',
-      description: 'Hắc ấn tăng 12% sát thương khi khối còn dưới 35% HP; kết hợp với Lôi.',
+      description: 'Hắc ấn: +30% sát thương khi khối dưới 40% HP, kết liễu khi dưới 8% HP.',
       icon: Icons.brightness_3,
       color: Colors.purpleAccent,
     ),
@@ -88,7 +88,7 @@ class ElementData {
     ElementData(
       type: ElementType.mist,
       name: 'Sương Mù (Mist)',
-      description: 'Hỏa + Thủy: Tạo màn sương mù bao phủ, gây sát thương DoT ăn mòn liên tục diện rộng.',
+      description: 'Hỏa + Thủy: Vùng sương bán kính 80 gây sát thương liên tục trong 4 giây.',
       icon: Icons.cloud,
       color: Colors.blueGrey,
       isFusion: true,
@@ -97,7 +97,7 @@ class ElementData {
     ElementData(
       type: ElementType.chainLightning,
       name: 'Nhiễm Điện (Chain Lightning)',
-      description: 'Thủy + Lôi: Phóng tia sét lan truyền qua tối đa 24 khối ướt tiếp giáp trong chớp mắt.',
+      description: 'Thủy + Lôi: Sét đánh khối ngắm rồi nhảy qua tối đa 24 khối ướt tiếp giáp.',
       icon: Icons.electric_bolt,
       color: Colors.yellowAccent,
       isFusion: true,
@@ -106,7 +106,7 @@ class ElementData {
     ElementData(
       type: ElementType.firestorm,
       name: 'Bão Lửa (Firestorm)',
-      description: 'Hỏa + Phong: Lốc xoáy lửa cuộn quanh bóng, thiêu rụi dải pixel trên đường đi.',
+      description: 'Hỏa + Phong: Lốc lửa bám theo bóng 4 giây, mỗi nhịp đốt 8 khối gần nhất.',
       icon: Icons.cyclone,
       color: Colors.orange,
       isFusion: true,
@@ -115,7 +115,7 @@ class ElementData {
     ElementData(
       type: ElementType.permafrost,
       name: 'Băng Vĩnh Cửu (Permafrost)',
-      description: 'Thủy + Băng: Đóng băng tức thì cụm pixel, khối đông cứng nhận thêm 50% sát thương trong 6 giây.',
+      description: 'Thủy + Băng: Đóng băng giòn 14 khối: nhận thêm 50% sát thương trong 6 giây.',
       icon: Icons.severe_cold,
       color: Colors.cyan,
       isFusion: true,
@@ -124,7 +124,7 @@ class ElementData {
     ElementData(
       type: ElementType.superconductor,
       name: 'Siêu Dẫn (Superconductor)',
-      description: 'Băng + Lôi: Phóng điện trường lạnh nổ lan cực mạnh, bỏ qua lớp phòng thủ của pixel cứng.',
+      description: 'Băng + Lôi: Điện trường lạnh đánh 12 khối; khối đang đông bị Vỡ Băng mất thêm 8% HP tối đa.',
       icon: Icons.flash_on,
       color: Colors.lightBlueAccent,
       isFusion: true,
@@ -133,7 +133,7 @@ class ElementData {
     ElementData(
       type: ElementType.avalanche,
       name: 'Lở Tuyết (Avalanche)',
-      description: 'Băng + Địa: Cú va chạm tạo sóng lở đá tuyết nghiền nát nguyên một hàng pixel.',
+      description: 'Băng + Địa: Sóng tuyết lan từ điểm ngắm ra hai đầu, nghiền cả hàng pixel.',
       icon: Icons.snowing,
       color: Colors.white70,
       isFusion: true,
@@ -142,7 +142,7 @@ class ElementData {
     ElementData(
       type: ElementType.explosiveGas,
       name: 'Khí Nổ (Explosive Gas)',
-      description: 'Độc + Hỏa: Tạo đám mây độc bốc cháy nổ tung diện rộng khi có tia lửa va chạm.',
+      description: 'Độc + Hỏa: Kích nổ đám khí độc bán kính 100, tối đa 28 khối.',
       icon: Icons.warning_amber,
       color: Colors.limeAccent,
       isFusion: true,
@@ -151,7 +151,7 @@ class ElementData {
     ElementData(
       type: ElementType.acidMelt,
       name: 'Axit Ăn Mòn (Acid Melt)',
-      description: 'Độc + Thủy: Nước axit làm tan chảy thanh HP của các khối pixel cứng đầu nhất.',
+      description: 'Độc + Thủy: 20% HP tối đa sát thương thật cho 12 khối, ăn mòn vĩnh viễn 25% HP tối đa.',
       icon: Icons.science,
       color: Colors.greenAccent,
       isFusion: true,
@@ -160,7 +160,7 @@ class ElementData {
     ElementData(
       type: ElementType.voidVortex,
       name: 'Hố Đen Lôi Đình (Void Vortex)',
-      description: 'Bóng Tối + Lôi: Hút tụ các khối pixel xung quanh về tâm rồi phóng sét tiêu diệt.',
+      description: 'Bóng Tối + Lôi: Trường điện 2,5 giây giật nhiều nhịp, gắn Hắc ấn và hút vật phẩm.',
       icon: Icons.all_inclusive,
       color: Colors.deepPurpleAccent,
       isFusion: true,
@@ -169,7 +169,7 @@ class ElementData {
     ElementData(
       type: ElementType.lavaBurst,
       name: 'Dung Nham (Lava Burst)',
-      description: 'Hỏa + Địa: Khối vỡ bắn ra các tàn nham làm tan chảy các khối pixel xung quanh.',
+      description: 'Hỏa + Địa: Nổ dung nham bán kính 64, để lại bỏng nặng 4 giây.',
       icon: Icons.volcano,
       color: Colors.redAccent,
       isFusion: true,

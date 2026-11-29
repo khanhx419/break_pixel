@@ -3,6 +3,7 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import 'ecs.dart';
+import 'element_palette.dart';
 import 'character.dart';
 import 'stage_theme.dart';
 
@@ -73,12 +74,22 @@ class PixelBlock extends GameEntity {
     this.specialType = BlockSpecialType.none,
   });
 
+  static const voidWeakThreshold = 0.4;
+  static const voidWeakBonus = 1.3;
+  static const voidExecuteThreshold = 0.08;
+
   bool takeDamage(double damage) {
     damage *= elementAffinity?.damageMultiplier ?? 1;
-    if ((elementAffinity?.voidTimer ?? 0) > 0 && health!.hpPercent < 0.35) {
-      damage *= 1.12;
+    final voided = (elementAffinity?.voidTimer ?? 0) > 0;
+    if (voided && health!.hpPercent < voidWeakThreshold) {
+      damage *= voidWeakBonus;
     }
-    return health!.takeDamage(damage);
+    if (health!.takeDamage(damage)) return true;
+    // Hắc ấn kết liễu: khối đã bị đánh dấu sụp đổ khi còn rất ít HP.
+    if (voided && damage > 0 && health!.hpPercent < voidExecuteThreshold) {
+      return health!.takeDamage(health!.currentHp + 1);
+    }
+    return false;
   }
 
   @override
@@ -119,13 +130,37 @@ class PixelBlock extends GameEntity {
     final phase = time * 2.6 + row * 0.7 + col * 1.3;
     final hash = (row * 37 + col * 17) % 11;
 
+    // Only the dominant status tints the tile; the rest show as corner pips.
+    // Stacking six tints used to turn multi-status tiles into brown mud.
+    final primary = frozen
+        ? ElementType.frost
+        : burning
+        ? ElementType.fire
+        : shocked
+        ? ElementType.lightning
+        : poisoned
+        ? ElementType.poison
+        : wet
+        ? ElementType.water
+        : voided
+        ? ElementType.voidDark
+        : ElementType.none;
     var face = Color.lerp(skin.tile, skin.edge, 0.08 + hash * 0.013)!;
-    if (wet) face = Color.lerp(face, const Color(0xFF1D7FA8), 0.38)!;
-    if (poisoned) face = Color.lerp(face, const Color(0xFF568B33), 0.42)!;
-    if (burning) face = Color.lerp(face, const Color(0xFFB53E20), 0.52)!;
-    if (frozen) face = Color.lerp(face, const Color(0xFF7FD1EC), 0.62)!;
-    if (shocked) face = Color.lerp(face, const Color(0xFFD2B256), 0.28)!;
-    if (voided) face = Color.lerp(face, const Color(0xFF523285), 0.36)!;
+    if (primary != ElementType.none) {
+      final tone = ElementPalette.of(primary);
+      face = Color.lerp(
+        face,
+        primary == ElementType.frost ? tone.light : tone.dark,
+        switch (primary) {
+          ElementType.frost => 0.55,
+          ElementType.fire => 0.55,
+          ElementType.voidDark => 0.5,
+          ElementType.water => 0.45,
+          ElementType.poison => 0.48,
+          _ => 0.32,
+        },
+      )!;
+    }
     if (hitFlashTimer > 0) {
       face = Color.lerp(
         face,
@@ -328,7 +363,7 @@ class PixelBlock extends GameEntity {
     }
 
     // === ELEMENTAL STATUS OVERLAYS ===
-    if (wet) {
+    if (primary == ElementType.water) {
       final waveLift = sin(phase * 1.4) * 0.045;
       final surface = rect.bottom - unit * (0.24 + waveLift);
       paint
@@ -400,7 +435,7 @@ class PixelBlock extends GameEntity {
       paint.strokeCap = StrokeCap.butt;
     }
 
-    if (burning) {
+    if (primary == ElementType.fire) {
       // Glowing molten heat rim
       paint
         ..style = PaintingStyle.stroke
@@ -447,7 +482,7 @@ class PixelBlock extends GameEntity {
       }
     }
 
-    if (poisoned) {
+    if (primary == ElementType.poison) {
       // Toxic bubbling slime rim + rising glowing bubbles
       paint
         ..style = PaintingStyle.fill
@@ -486,7 +521,7 @@ class PixelBlock extends GameEntity {
       );
     }
 
-    if (shocked && sin(phase * 3.4) > -0.45) {
+    if (primary == ElementType.lightning && sin(phase * 3.4) > -0.45) {
       final center = rect.center;
       final bolt = Path()
         ..moveTo(center.dx - unit * 0.2, center.dy - unit * 0.3)
@@ -507,7 +542,7 @@ class PixelBlock extends GameEntity {
       paint.strokeCap = StrokeCap.butt;
     }
 
-    if (voided) {
+    if (primary == ElementType.voidDark) {
       paint
         ..style = PaintingStyle.stroke
         ..strokeCap = StrokeCap.round
@@ -529,6 +564,54 @@ class PixelBlock extends GameEntity {
         paint,
       );
       paint.strokeCap = StrokeCap.butt;
+    }
+
+    if (frozen && (affinity?.isBrittle ?? false)) {
+      // Brittle (Permafrost): bright shatter star that pulses
+      final c = rect.center;
+      final pulse = 0.6 + 0.4 * sin(phase * 2.2);
+      paint
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = max(0.7, unit * 0.045)
+        ..color = Colors.white.withValues(alpha: 0.75 * pulse);
+      for (int i = 0; i < 5; i++) {
+        final a = i * pi * 2 / 5 + hash * 0.3;
+        final len = unit * (0.26 + (i % 2) * 0.1);
+        canvas.drawLine(c, c + Offset(cos(a), sin(a)) * len, paint);
+      }
+      paint
+        ..style = PaintingStyle.fill
+        ..color = ElementPalette.frost.core.withValues(alpha: pulse);
+      canvas.drawRect(
+        Rect.fromCenter(center: c, width: unit * 0.12, height: unit * 0.12),
+        paint,
+      );
+    }
+
+    // Secondary statuses: chunky pixel pips along the top-right edge.
+    if (unit >= 9) {
+      final pip = max(2.0, (unit * 0.13).roundToDouble());
+      var x = rect.right - unit * 0.12 - pip;
+      final y = rect.top + unit * 0.1;
+      for (final status in [
+        if (burning) ElementType.fire,
+        if (shocked) ElementType.lightning,
+        if (poisoned) ElementType.poison,
+        if (wet) ElementType.water,
+        if (voided) ElementType.voidDark,
+      ]) {
+        if (status == primary) continue;
+        final tone = ElementPalette.of(status);
+        paint
+          ..style = PaintingStyle.fill
+          ..color = tone.dark;
+        canvas.drawRect(Rect.fromLTWH(x - 0.6, y - 0.6, pip + 1.2, pip + 1.2), paint);
+        paint.color = tone.mid;
+        canvas.drawRect(Rect.fromLTWH(x, y, pip, pip), paint);
+        paint.color = tone.core.withValues(alpha: 0.85);
+        canvas.drawRect(Rect.fromLTWH(x, y, pip * 0.45, pip * 0.45), paint);
+        x -= pip + max(1.0, unit * 0.05);
+      }
     }
 
     // Crisp dual-tone fracture cracks + color-shifting HP bar
@@ -1205,9 +1288,11 @@ class ShockwaveRing {
       ..style = PaintingStyle.stroke;
     // Soft outer bloom ring
     paint
-      ..color = color.withValues(alpha: alpha * 0.35)
-      ..strokeWidth = 6.5 * alpha;
+      ..blendMode = PixelFx.glow
+      ..color = color.withValues(alpha: alpha * 0.45)
+      ..strokeWidth = 7.5 * alpha;
     canvas.drawCircle(center, radius, paint);
+    paint.blendMode = BlendMode.srcOver;
     // Crisp bright inner core ring
     paint
       ..color = Color.lerp(color, Colors.white, 0.55)!.withValues(alpha: alpha * 0.92)
@@ -1355,8 +1440,8 @@ class MistZone {
         ..style = PaintingStyle.fill
         ..shader = RadialGradient(
           colors: [
-            const Color(0xFFD9F3F8).withValues(alpha: fade * 0.19),
-            const Color(0xFF94C5D4).withValues(alpha: fade * 0.09),
+            const Color(0xFFD9F3F8).withValues(alpha: fade * 0.26),
+            const Color(0xFF94C5D4).withValues(alpha: fade * 0.12),
             const Color(0x0094C5D4),
           ],
         ).createShader(Rect.fromCircle(center: puffCenter, radius: puffR));
@@ -1364,19 +1449,28 @@ class MistZone {
     }
     paint.shader = null;
 
-    // Swirling vapor arcs around perimeter
+    // Damage edge: dashed ring at the exact radius tiles take damage in.
+    final pal = ElementPalette.of(ElementType.mist);
     paint
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 1.4
-      ..color = const Color(0xFFD4F5F8).withValues(alpha: fade * 0.38);
-    for (int i = 0; i < 2; i++) {
-      canvas.drawArc(
-        Rect.fromCircle(center: center, radius: radius * (0.85 - i * 0.16)),
-        duration * (0.7 + i * 0.4) + i * pi,
-        2.1,
-        false,
+      ..strokeCap = StrokeCap.butt
+      ..strokeWidth = 1.3
+      ..color = pal.light.withValues(alpha: fade * 0.45);
+    _dashedCircle(canvas, paint, center, radius, 32, -duration * 0.4);
+
+    // Rising steam pixels that loop inside the zone
+    for (int i = 0; i < 18; i++) {
+      final seed = PixelFx.hash(i, 31);
+      final u = (seed + (4.0 - duration) * (0.25 + seed * 0.2)) % 1.0;
+      final a = seed * pi * 2;
+      final r = radius * (0.15 + PixelFx.hash(i, 77) * 0.75);
+      final p = center + Offset(cos(a) * r, sin(a) * r * 0.8 - u * 18);
+      PixelFx.pixel(
+        canvas,
         paint,
+        p,
+        2.5 + seed * 2.5,
+        pal.core.withValues(alpha: fade * sin(u * pi) * 0.7),
       );
     }
     paint
@@ -1502,14 +1596,36 @@ class LightningArc {
   final List<Offset> points;
   final Color color;
   late final Path _path = Path()..addPolygon(points, false);
+  late final Path? _branch = _buildBranch();
   double lifeTime;
   final double maxLife;
 
   LightningArc({
     required this.points,
     required this.color,
-    this.lifeTime = 0.18,
+    this.lifeTime = 0.2,
   }) : maxLife = lifeTime;
+
+  Path? _buildBranch() {
+    if (points.length < 4) return null;
+    final i = points.length ~/ 2;
+    final a = points[i];
+    final dir = points.last - points.first;
+    final len = dir.distance;
+    if (len < 20) return null;
+    final n = Offset(-dir.dy, dir.dx) / len;
+    final side = (points.length.isEven ? 1.0 : -1.0);
+    return Path()
+      ..moveTo(a.dx, a.dy)
+      ..lineTo(
+        a.dx + dir.dx * 0.12 + n.dx * 9 * side,
+        a.dy + dir.dy * 0.12 + n.dy * 9 * side,
+      )
+      ..lineTo(
+        a.dx + dir.dx * 0.22 + n.dx * 6 * side,
+        a.dy + dir.dy * 0.22 + n.dy * 6 * side,
+      );
+  }
 
   bool update(double dt) {
     lifeTime -= dt;
@@ -1519,58 +1635,65 @@ class LightningArc {
   void draw(Canvas canvas, Paint paint) {
     if (points.length < 2) return;
     final alpha = (lifeTime / maxLife).clamp(0.0, 1.0);
+    // Flicker: arcs strobe instead of fading linearly, like real discharge.
+    final strobe = ((lifeTime * 60).floor().isEven ? 1.0 : 0.55);
     paint
       ..shader = null
       ..maskFilter = null
       ..style = PaintingStyle.stroke
-      ..strokeJoin = StrokeJoin.round
-      ..strokeCap = StrokeCap.round;
+      ..strokeJoin = StrokeJoin.miter
+      ..strokeCap = StrokeCap.square
+      ..blendMode = PixelFx.glow;
 
-    // 1. Wide luminous electric outer bloom
     paint
-      ..strokeWidth = 6.5 * alpha + 1.0
-      ..color = color.withValues(alpha: alpha * 0.25);
+      ..strokeWidth = 7.0 * alpha + 1.5
+      ..color = color.withValues(alpha: alpha * 0.28 * strobe);
     canvas.drawPath(_path, paint);
-
-    // 2. Vivid mid plasma channel
     paint
-      ..strokeWidth = 2.6 * alpha + 0.6
-      ..color = color.withValues(alpha: alpha * 0.8);
+      ..strokeWidth = 3.0 * alpha + 0.8
+      ..color = color.withValues(alpha: alpha * 0.9 * strobe);
     canvas.drawPath(_path, paint);
-
-    // 3. White-hot razor core
+    final branch = _branch;
+    if (branch != null) {
+      paint.strokeWidth = 1.6 * alpha + 0.4;
+      canvas.drawPath(branch, paint);
+    }
+    paint.blendMode = BlendMode.srcOver;
     paint
       ..strokeWidth = 1.2
-      ..color = const Color(0xFFFFFCEB).withValues(alpha: alpha);
+      ..color = const Color(0xFFFFFCEB).withValues(alpha: alpha * strobe);
     canvas.drawPath(_path, paint);
 
-    // 4. Endpoint spark flashes
-    paint.style = PaintingStyle.fill;
-    paint.color = Colors.white.withValues(alpha: alpha * 0.9);
-    canvas.drawCircle(points.first, 2.2 * alpha + 0.5, paint);
-    canvas.drawCircle(points.last, 2.8 * alpha + 0.8, paint);
-    paint.strokeCap = StrokeCap.butt;
+    // Endpoint pixel sparks
+    PixelFx.pixel(
+      canvas,
+      paint,
+      points.last,
+      3 + 2 * alpha,
+      Colors.white.withValues(alpha: alpha),
+    );
+    paint
+      ..strokeJoin = StrokeJoin.miter
+      ..strokeCap = StrokeCap.butt
+      ..style = PaintingStyle.fill;
   }
+
+  static final Random _rng = Random();
 
   static LightningArc createZigzag(Offset start, Offset end, Color color) {
     final List<Offset> pts = [start];
     final dist = (end - start).distance;
-    final segments = (dist / 13.0).clamp(3, 10).toInt();
-    final rng = Random();
-
+    final segments = (dist / 11.0).clamp(3, 12).toInt();
+    final perp = dist > 0
+        ? Offset(-(end.dy - start.dy) / dist, (end.dx - start.dx) / dist)
+        : Offset.zero;
     for (int i = 1; i < segments; i++) {
       final t = i / segments;
-      final interp = Offset(
-        start.dx + (end.dx - start.dx) * t,
-        start.dy + (end.dy - start.dy) * t,
-      );
-      // Độ lệch zigzag vuông góc
-      final perpX = -(end.dy - start.dy) / (dist > 0 ? dist : 1);
-      final perpY = (end.dx - start.dx) / (dist > 0 ? dist : 1);
-      final offsetDist = (rng.nextDouble() - 0.5) * 18.0;
-      pts.add(
-        Offset(interp.dx + perpX * offsetDist, interp.dy + perpY * offsetDist),
-      );
+      final interp = Offset.lerp(start, end, t)!;
+      // Stronger jitter mid-span, pinned at the ends.
+      final envelope = sin(t * pi);
+      final offsetDist = (_rng.nextDouble() - 0.5) * 20.0 * envelope;
+      pts.add(interp + perp * offsetDist);
     }
     pts.add(end);
     return LightningArc(points: pts, color: color);
@@ -1582,53 +1705,102 @@ class VoidVortexZone {
   Offset center;
   double life = 2.5;
   double pulse = 0.5;
+  double radius = 90;
+  static const maxLife = 2.5;
 
   VoidVortexZone(this.center);
 
   void draw(Canvas canvas) {
     final fade = (life / 0.5).clamp(0.0, 1.0);
+    final grow = ((maxLife - life) / 0.3).clamp(0.0, 1.0);
+    final age = maxLife - life;
     final paint = Paint();
+    final pal = ElementPalette.voidDark;
 
-    // Outer gravitational violet bloom
-    paint.shader = RadialGradient(
-      colors: [
-        const Color(0xFF060312).withValues(alpha: fade * 0.96),
-        const Color(0xFF2E1065).withValues(alpha: fade * 0.85),
-        const Color(0xFFA855F7).withValues(alpha: fade * 0.35),
-        const Color(0x00A855F7),
-      ],
-      stops: const [0.0, 0.35, 0.62, 1.0],
-    ).createShader(Rect.fromCircle(center: center, radius: 48));
-    canvas.drawCircle(center, 48, paint);
-    paint.shader = null;
-
-    // Counter-rotating luminous accretion arcs
+    // Real reach, so players see which tiles the field pulses.
     paint
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    for (int i = 0; i < 4; i++) {
+      ..strokeWidth = 1.2
+      ..color = pal.mid.withValues(alpha: fade * 0.35);
+    _dashedCircle(canvas, paint, center, radius * grow, 28, age * 0.6);
+
+    // Lensing core: dark centre, glowing rim
+    paint
+      ..style = PaintingStyle.fill
+      ..shader = RadialGradient(
+        colors: [
+          const Color(0xFF05020D).withValues(alpha: fade * 0.95),
+          pal.dark.withValues(alpha: fade * 0.85),
+          pal.mid.withValues(alpha: fade * 0.3),
+          pal.mid.withValues(alpha: 0),
+        ],
+        stops: const [0.0, 0.32, 0.6, 1.0],
+      ).createShader(Rect.fromCircle(center: center, radius: 46 * grow));
+    canvas.drawCircle(center, 46 * grow, paint);
+    paint.shader = null;
+
+    // Infalling pixel motes spiral from the reach edge toward the core
+    for (int i = 0; i < 22; i++) {
+      final seed = PixelFx.hash(i, 7);
+      final u = ((age * 0.9 + seed) % 1.0);
+      final r = radius * (1 - u) * grow + 10;
+      final a = seed * pi * 2 + u * 4.2;
+      final p = center + Offset(cos(a), sin(a)) * r;
+      final c = i.isEven ? pal.light : const Color(0xFFF472B6);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        p,
+        2 + (1 - u) * 2,
+        c.withValues(alpha: fade * (0.35 + u * 0.6)),
+      );
+    }
+
+    paint
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..blendMode = PixelFx.glow;
+    for (int i = 0; i < 3; i++) {
       paint
-        ..strokeWidth = 2.6 - i * 0.35
-        ..color = (i.isEven ? const Color(0xFFD8B4FE) : const Color(0xFFF472B6))
-            .withValues(alpha: fade * (0.85 - i * 0.14));
+        ..strokeWidth = 2.6 - i * 0.5
+        ..color = (i.isEven ? pal.light : const Color(0xFFF472B6))
+            .withValues(alpha: fade * (0.85 - i * 0.18));
       canvas.drawArc(
-        Rect.fromCircle(center: center, radius: 19.0 + i * 7.5),
+        Rect.fromCircle(center: center, radius: (18.0 + i * 8) * grow),
         (i.isEven ? 1 : -1) * life * 5.2 + i * 1.7,
-        1.8,
+        1.9,
         false,
         paint,
       );
     }
-
-    // Event horizon bright photon rim
+    paint.blendMode = BlendMode.srcOver;
     paint
       ..strokeWidth = 1.6
-      ..color = const Color(0xFFF5D0FE).withValues(alpha: fade * 0.9);
-    canvas.drawCircle(center, 15, paint);
+      ..color = pal.core.withValues(alpha: fade * 0.9);
+    canvas.drawCircle(center, 14 * grow, paint);
   }
 }
 
-/// A handful of parametric strokes, with no particles or blur per elemental hit.
+void _dashedCircle(
+  Canvas canvas,
+  Paint paint,
+  Offset center,
+  double radius,
+  int segments,
+  double phase,
+) {
+  if (radius <= 1) return;
+  final sweep = (2 * pi / segments) * 0.55;
+  final rect = Rect.fromCircle(center: center, radius: radius);
+  for (int i = 0; i < segments; i++) {
+    canvas.drawArc(rect, phase + i * 2 * pi / segments, sweep, false, paint);
+  }
+}
+
+enum ReactionKind { melt, vaporize, overload, electrocharge, quake }
+
+/// Elemental hit burst in the tiles' pixel language: one bloom, a few
+/// element-specific strokes, and a ring of square sparks.
 class ElementImpact {
   final Offset center;
   final ElementType element;
@@ -1649,132 +1821,240 @@ class ElementImpact {
     return age >= duration;
   }
 
-  Color get color => switch (element) {
-    ElementType.fire => const Color(0xFFFF8A4C),
-    ElementType.frost => const Color(0xFF93E8FF),
-    ElementType.poison => const Color(0xFFA3E635),
-    ElementType.water => const Color(0xFF38BDF8),
-    ElementType.lightning => const Color(0xFFFDE047),
-    ElementType.voidDark => const Color(0xFFC084FC),
-    ElementType.wind => const Color(0xFF5EEAD4),
-    _ => const Color(0xFFFFE4B5),
-  };
+  ElementPalette get palette => ElementPalette.of(element);
+  Color get color => palette.mid;
 
   void draw(Canvas canvas, Paint paint) {
     final t = (age / duration).clamp(0.0, 1.0);
     final ease = 1 - pow(1 - t, 3).toDouble();
     final reach = radius * (0.2 + ease * 0.85);
     final alpha = (1 - t);
+    final pal = palette;
 
     paint
       ..shader = null
       ..maskFilter = null;
 
+    if (t < 0.5) {
+      PixelFx.bloom(canvas, paint, center, reach, pal.mid, (1 - t / 0.5) * 0.55);
+    }
+
     canvas.save();
     canvas.translate(center.dx, center.dy);
     canvas.rotate(angle);
 
-    // Subtle radial impact flash
-    if (t < 0.45) {
-      final f = 1 - t / 0.45;
-      paint
-        ..style = PaintingStyle.fill
-        ..shader = RadialGradient(
-          colors: [
-            Colors.white.withValues(alpha: f * 0.65),
-            color.withValues(alpha: f * 0.35),
-            color.withValues(alpha: 0),
-          ],
-        ).createShader(Rect.fromCircle(center: Offset.zero, radius: reach * 0.85));
-      canvas.drawCircle(Offset.zero, reach * 0.85, paint);
-      paint.shader = null;
-    }
-
     paint
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round
-      ..strokeWidth = 2.2 * alpha + 0.5
-      ..color = color.withValues(alpha: alpha * 0.9);
+      ..strokeCap = StrokeCap.square
+      ..strokeWidth = 2.0 * alpha + 0.6
+      ..color = pal.light.withValues(alpha: alpha * 0.9);
 
-    if (element == ElementType.water || element == ElementType.wind) {
-      for (int i = 0; i < 2; i++) {
-        canvas.drawArc(
-          Rect.fromCircle(center: Offset.zero, radius: reach * (1 - i * 0.32)),
-          i * pi + t * 1.4,
-          pi * 0.85,
-          false,
-          paint,
-        );
-      }
-      if (element == ElementType.water) {
-        paint.style = PaintingStyle.fill;
-        for (int i = 0; i < 4; i++) {
-          final a = i * pi / 2 + 0.4;
-          paint.color = const Color(0xFFE0F7FA).withValues(alpha: alpha * 0.85);
-          canvas.drawCircle(Offset(cos(a), sin(a)) * reach * 0.9, 2.0 * alpha + 0.5, paint);
-        }
-      }
-    } else if (element == ElementType.fire || element == ElementType.voidDark) {
-      for (int i = 0; i < 3; i++) {
-        canvas.drawArc(
-          Rect.fromCircle(center: Offset.zero, radius: reach),
-          i * pi * 2 / 3 + t * 2.0,
-          0.95,
-          false,
-          paint,
-        );
-      }
-      paint.style = PaintingStyle.fill;
-      for (int i = 0; i < 5; i++) {
-        final a = i * pi * 2 / 5 + t * 1.2;
-        paint.color = (element == ElementType.fire
-                ? const Color(0xFFFFF3B0)
-                : const Color(0xFFF5D0FE))
-            .withValues(alpha: alpha * 0.9);
-        canvas.drawCircle(Offset(cos(a), sin(a)) * reach * 0.82, 2.1 * alpha + 0.4, paint);
-      }
-    } else if (element == ElementType.poison) {
-      paint.strokeWidth = 1.4 * alpha + 0.4;
-      canvas.drawCircle(Offset.zero, reach * 0.72, paint);
-      paint.style = PaintingStyle.fill;
-      for (int i = 0; i < 6; i++) {
-        final a = i * pi / 3 + 0.3;
-        final pt = Offset(cos(a), sin(a)) * reach * (0.75 + (i % 2) * 0.28);
-        paint.color = color.withValues(alpha: alpha * 0.9);
-        canvas.drawCircle(pt, 2.8 * alpha + 0.5, paint);
-      }
-    } else if (element == ElementType.none) {
-      // Crisp bright melee/collision slash spark
-      canvas.drawArc(
-        Rect.fromCircle(center: Offset.zero, radius: reach),
-        -0.75,
-        1.5,
-        false,
-        paint,
-      );
-      paint
-        ..strokeWidth = 1.6 * alpha + 0.4
-        ..color = Colors.white.withValues(alpha: alpha * 0.9);
-      canvas.drawLine(Offset(-reach * 0.45, 0), Offset(reach * 0.65, 0), paint);
-      canvas.drawLine(Offset(0, -reach * 0.4), Offset(0, reach * 0.4), paint);
-    } else {
-      // Frost crystalline burst or Lightning electric sparks
-      for (int i = 0; i < 6; i++) {
-        final a = i * pi / 3;
-        final start = Offset(cos(a), sin(a)) * reach * 0.35;
-        final end = Offset(cos(a + 0.1), sin(a + 0.1)) * reach;
-        canvas.drawLine(start, end, paint);
-        if (element == ElementType.frost) {
-          canvas.drawLine(
-            end,
-            end + Offset(cos(a + 2.4), sin(a + 2.4)) * radius * 0.18,
+    switch (element) {
+      case ElementType.water || ElementType.wind:
+        for (int i = 0; i < 2; i++) {
+          canvas.drawArc(
+            Rect.fromCircle(center: Offset.zero, radius: reach * (1 - i * 0.32)),
+            i * pi + t * 1.4,
+            pi * 0.8,
+            false,
             paint,
           );
         }
-      }
+      case ElementType.fire || ElementType.voidDark:
+        for (int i = 0; i < 3; i++) {
+          canvas.drawArc(
+            Rect.fromCircle(center: Offset.zero, radius: reach),
+            i * pi * 2 / 3 + t * 2.0,
+            0.9,
+            false,
+            paint,
+          );
+        }
+      case ElementType.poison:
+        paint.strokeWidth = 1.4 * alpha + 0.4;
+        canvas.drawCircle(Offset.zero, reach * 0.72, paint);
+      case ElementType.none:
+        // Crisp melee/collision slash
+        canvas.drawArc(
+          Rect.fromCircle(center: Offset.zero, radius: reach),
+          -0.75,
+          1.5,
+          false,
+          paint,
+        );
+        paint
+          ..strokeWidth = 1.6 * alpha + 0.4
+          ..color = Colors.white.withValues(alpha: alpha * 0.9);
+        canvas.drawLine(Offset(-reach * 0.45, 0), Offset(reach * 0.65, 0), paint);
+      default:
+        // Frost shards / lightning spikes / earth cracks
+        for (int i = 0; i < 6; i++) {
+          final a = i * pi / 3;
+          final start = Offset(cos(a), sin(a)) * reach * 0.35;
+          final end = Offset(cos(a + 0.1), sin(a + 0.1)) * reach;
+          canvas.drawLine(start, end, paint);
+          if (element == ElementType.frost) {
+            canvas.drawLine(
+              end,
+              end + Offset(cos(a + 2.4), sin(a + 2.4)) * radius * 0.18,
+              paint,
+            );
+          }
+        }
+    }
+
+    // Ring of square sparks flying out (and falling for fire/earth/water)
+    final gravity = switch (element) {
+      ElementType.fire => -18.0,
+      ElementType.water || ElementType.earth || ElementType.poison => 22.0,
+      _ => 0.0,
+    };
+    final sparks = element == ElementType.none ? 4 : 6;
+    for (int i = 0; i < sparks; i++) {
+      final seed = PixelFx.hash(i, center.dx.toInt() ^ center.dy.toInt());
+      final a = i * pi * 2 / sparks + seed * 0.8;
+      final d = reach * (0.7 + seed * 0.5);
+      final p = Offset(cos(a), sin(a)) * d + Offset(0, gravity * t * t);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        p,
+        (2.6 + seed * 1.8) * (0.4 + alpha * 0.6),
+        (i.isEven ? pal.core : pal.light).withValues(alpha: alpha),
+        grid: 1,
+      );
     }
 
     canvas.restore();
+    paint
+      ..style = PaintingStyle.fill
+      ..strokeCap = StrokeCap.butt;
+  }
+}
+
+/// Larger, unmistakable burst for elemental reactions and Earth quakes.
+class ReactionImpact extends ElementImpact {
+  final ReactionKind kind;
+  ReactionImpact({
+    required super.center,
+    required this.kind,
+    super.radius = 48,
+  }) : super(element: ElementType.none, duration: 0.55);
+
+  static ElementPalette paletteOf(ReactionKind kind) => switch (kind) {
+    ReactionKind.melt => ElementPalette.fire,
+    ReactionKind.vaporize => ElementPalette.of(ElementType.mist),
+    ReactionKind.overload => ElementPalette.poison,
+    ReactionKind.electrocharge => ElementPalette.lightning,
+    ReactionKind.quake => ElementPalette.earth,
+  };
+
+  @override
+  ElementPalette get palette => paletteOf(kind);
+
+  @override
+  void draw(Canvas canvas, Paint paint) {
+    final t = (age / duration).clamp(0.0, 1.0);
+    final ease = 1 - pow(1 - t, 3).toDouble();
+    final alpha = 1 - t;
+    final pal = palette;
+    final r = radius * (0.25 + ease * 0.75);
+    paint
+      ..shader = null
+      ..maskFilter = null;
+
+    PixelFx.bloom(canvas, paint, center, r * 1.1, pal.mid, alpha * 0.6);
+
+    paint
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.square;
+    switch (kind) {
+      case ReactionKind.melt:
+        // Hot ring + cyan shards thrown off (ice breaking into steam)
+        paint
+          ..strokeWidth = 3.2 * alpha + 0.5
+          ..color = pal.light.withValues(alpha: alpha);
+        canvas.drawCircle(center, r * 0.8, paint);
+        for (int i = 0; i < 8; i++) {
+          final a = i * pi / 4 + 0.3;
+          PixelFx.pixel(
+            canvas,
+            paint,
+            center + Offset(cos(a), sin(a)) * r,
+            4 * alpha + 1.5,
+            (i.isEven ? ElementPalette.frost.light : pal.core)
+                .withValues(alpha: alpha),
+          );
+        }
+      case ReactionKind.vaporize:
+        // Rising steam puffs in blocky stacks
+        for (int i = 0; i < 6; i++) {
+          final x = (i - 2.5) * r * 0.32;
+          final rise = ease * r * (0.6 + PixelFx.hash(i, 3) * 0.6);
+          final size = (5 + PixelFx.hash(i, 9) * 5) * (0.6 + t * 0.6);
+          PixelFx.pixel(
+            canvas,
+            paint,
+            center + Offset(x, -rise),
+            size,
+            pal.light.withValues(alpha: alpha * 0.75),
+            highlight: pal.core.withValues(alpha: alpha * 0.8),
+          );
+        }
+      case ReactionKind.overload:
+        // Toxic bubble ring zapped by sparks
+        paint
+          ..strokeWidth = 2.2 * alpha + 0.5
+          ..color = pal.light.withValues(alpha: alpha);
+        canvas.drawCircle(center, r * 0.7, paint);
+        for (int i = 0; i < 6; i++) {
+          final a = i * pi / 3 + t * 2;
+          final p = center + Offset(cos(a), sin(a)) * r;
+          PixelFx.pixel(
+            canvas,
+            paint,
+            p,
+            3.5 * alpha + 1,
+            (i.isEven ? ElementPalette.lightning.light : pal.mid)
+                .withValues(alpha: alpha),
+          );
+        }
+      case ReactionKind.electrocharge:
+        paint
+          ..strokeWidth = 1.6
+          ..color = pal.light.withValues(alpha: alpha);
+        for (int i = 0; i < 4; i++) {
+          final a = i * pi / 2 + 0.4 + t;
+          final mid = center + Offset(cos(a + 0.3), sin(a + 0.3)) * r * 0.5;
+          final end = center + Offset(cos(a), sin(a)) * r;
+          canvas.drawLine(center, mid, paint);
+          canvas.drawLine(mid, end, paint);
+        }
+        PixelFx.pixel(canvas, paint, center, 5 * alpha + 2, pal.core.withValues(alpha: alpha));
+      case ReactionKind.quake:
+        // Ground cracks radiating out + dust pixels
+        paint
+          ..strokeWidth = 2.4 * alpha + 0.6
+          ..color = pal.dark.withValues(alpha: alpha * 0.9);
+        for (int i = 0; i < 6; i++) {
+          final a = i * pi / 3 + PixelFx.hash(i, 5) * 0.5;
+          final p1 = center + Offset(cos(a), sin(a)) * r * 0.45;
+          final p2 = center + Offset(cos(a + 0.25), sin(a + 0.25)) * r;
+          canvas.drawLine(center, p1, paint);
+          canvas.drawLine(p1, p2, paint);
+        }
+        paint
+          ..strokeWidth = 2.0 * alpha + 0.5
+          ..color = pal.light.withValues(alpha: alpha * 0.8);
+        canvas.drawCircle(center, r, paint);
+        for (int i = 0; i < 8; i++) {
+          final a = i * pi / 4;
+          final p = center +
+              Offset(cos(a), sin(a)) * r * 0.85 +
+              Offset(0, -ease * 10);
+          PixelFx.pixel(canvas, paint, p, 3.5, pal.mid.withValues(alpha: alpha));
+        }
+    }
     paint
       ..style = PaintingStyle.fill
       ..strokeCap = StrokeCap.butt;

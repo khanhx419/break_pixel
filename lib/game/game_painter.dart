@@ -3,7 +3,10 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 
 import '../models/character.dart';
+import '../models/ecs.dart';
 import '../models/element.dart';
+import '../models/element_palette.dart';
+import '../models/fusion_cast.dart';
 import 'game_engine.dart';
 
 class GamePainter extends CustomPainter {
@@ -227,6 +230,33 @@ class GamePainter extends CustomPainter {
         ..strokeWidth = 1.1
         ..color = Colors.white.withValues(alpha: 0.75);
       canvas.drawCircle(tPos, 2.5, paint);
+
+      // Preview of the exact area this fusion will hit
+      final type = data.type;
+      paint
+        ..strokeWidth = 1.0
+        ..color = data.color.withValues(alpha: 0.35 * pulse);
+      if (type == ElementType.avalanche) {
+        final left = engine.gridStartX;
+        final right = left + engine.level.cols * engine.gridBlockSize;
+        final h = engine.gridBlockSize;
+        canvas.drawRect(
+          Rect.fromLTRB(left, tPos.dy - h / 2, right, tPos.dy + h / 2),
+          paint,
+        );
+      } else if (type != ElementType.firestorm) {
+        final reach = FusionCast.reachTiles(type) * engine.gridBlockSize;
+        const n = 28;
+        for (int i = 0; i < n; i++) {
+          canvas.drawArc(
+            Rect.fromCircle(center: tPos, radius: reach),
+            -engine.elapsedTime * 0.5 + i * 2 * pi / n,
+            (2 * pi / n) * 0.5,
+            false,
+            paint,
+          );
+        }
+      }
     }
     paint
       ..strokeCap = StrokeCap.butt
@@ -673,42 +703,40 @@ class GamePainter extends CustomPainter {
   void _drawFirestormVortex(Canvas canvas, Paint paint) {
     final center = engine.player.transform.position;
     final time = engine.elapsedTime;
+    final reach = engine.firestormAuraReach;
+    final pal = ElementPalette.of(ElementType.firestorm);
 
-    // Heat-wave radial aura
-    paint
-      ..style = PaintingStyle.fill
-      ..shader = RadialGradient(
-        colors: [
-          const Color(0x38FF6B2B),
-          const Color(0x18FF9F1C),
-          const Color(0x00FF6B2B),
-        ],
-        stops: const [0.0, 0.58, 1.0],
-      ).createShader(Rect.fromCircle(center: center, radius: 82));
-    canvas.drawCircle(center, 82, paint);
-    paint.shader = null;
-
-    // Multi-layered spiraling flame ribbons
+    // Heat aura sized to the real burn radius
+    PixelFx.bloom(canvas, paint, center, reach, pal.mid, 0.32);
     paint
       ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-    for (int i = 0; i < 4; i++) {
-      final r = 46.0 + i * 9.5;
-      final start = time * (4.2 - i * 0.4) + i * 1.6;
-      paint
-        ..strokeWidth = 5.0
-        ..color = const Color(0x55EA580C);
+      ..strokeWidth = 1.2
+      ..color = pal.light.withValues(alpha: 0.4);
+    const segments = 26;
+    for (int i = 0; i < segments; i++) {
       canvas.drawArc(
-        Rect.fromCircle(center: center, radius: r),
-        start,
-        1.5,
+        Rect.fromCircle(center: center, radius: reach),
+        -time * 1.4 + i * 2 * pi / segments,
+        0.13,
         false,
         paint,
       );
+    }
+
+    // Spiraling flame ribbons
+    paint.strokeCap = StrokeCap.round;
+    for (int i = 0; i < 4; i++) {
+      final r = reach * (0.55 + i * 0.12);
+      final start = time * (4.2 - i * 0.4) + i * 1.6;
       paint
+        ..blendMode = PixelFx.glow
+        ..strokeWidth = 7.0
+        ..color = pal.mid.withValues(alpha: 0.4);
+      canvas.drawArc(Rect.fromCircle(center: center, radius: r), start, 1.5, false, paint);
+      paint
+        ..blendMode = BlendMode.srcOver
         ..strokeWidth = 2.0
-        ..color = (i.isEven ? const Color(0xFFFFB74D) : const Color(0xFFFFF59D))
-            .withValues(alpha: 0.85);
+        ..color = (i.isEven ? pal.light : pal.core).withValues(alpha: 0.9);
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: r),
         start + 0.1,
@@ -718,14 +746,20 @@ class GamePainter extends CustomPainter {
       );
     }
 
-    // Orbiting incandescent embers
-    paint.style = PaintingStyle.fill;
-    for (int i = 0; i < 8; i++) {
-      final a = time * 4.8 + i * pi / 4;
-      final r = 50.0 + (i % 3) * 11.0;
-      final pt = center + Offset(cos(a) * r, sin(a) * r);
-      paint.color = const Color(0xFFFFE082).withValues(alpha: 0.9);
-      canvas.drawCircle(pt, i.isEven ? 2.2 : 1.5, paint);
+    // Rising pixel embers
+    for (int i = 0; i < 14; i++) {
+      final seed = PixelFx.hash(i, 41);
+      final u = (time * (0.6 + seed * 0.5) + seed) % 1.0;
+      final a = seed * pi * 2 + time * 2.4;
+      final r = reach * (0.4 + PixelFx.hash(i, 9) * 0.55);
+      final pt = center + Offset(cos(a) * r, sin(a) * r - u * 16);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        pt,
+        2 + (1 - u) * 2.5,
+        (i.isEven ? pal.core : pal.light).withValues(alpha: 1 - u),
+      );
     }
     paint.strokeCap = StrokeCap.butt;
   }

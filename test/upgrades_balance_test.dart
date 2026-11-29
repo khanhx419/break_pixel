@@ -108,6 +108,8 @@ void main() {
       final status = ElementAffinityComponent()
         ..applyFrost(4)
         ..applyShock(2);
+      expect(status.damageMultiplier, 1.5);
+      status.applyFrost(4, brittle: true);
       expect(status.damageMultiplier, 1.75);
       status.applyPoison(5, 20);
       status.applyPoison(2, 2);
