@@ -459,6 +459,7 @@ class GamePainter extends CustomPainter {
 
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
@@ -598,6 +599,7 @@ class GamePainter extends CustomPainter {
 
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = LinearGradient(
         begin: Alignment.centerLeft,
         end: Alignment.centerRight,

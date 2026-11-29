@@ -197,6 +197,7 @@ class PixelFx {
     paint
       ..style = PaintingStyle.fill
       ..blendMode = glow
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           color.withValues(alpha: alpha),

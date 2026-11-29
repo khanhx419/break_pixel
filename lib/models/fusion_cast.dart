@@ -294,63 +294,228 @@ class FusionCast {
 
   // ---------------------------------------------------------------- casts
 
+  /// Lở Tuyết: two curling snow waves roll out from the aim point along the
+  /// row at the engine's hit speed, throwing spray and ice boulders, and
+  /// leave a glittering frost sheet behind.
   void _avalanche(Canvas canvas, Paint paint, double active, double t, double alpha) {
     final pal = palette;
+    final frost = ElementPalette.frost;
     final left = board.left - center.dx;
     final right = board.right - center.dx;
     final front = active * avalancheSpeed;
     final l = max(left, -front);
     final r = min(right, front);
-    const bandH = 22.0;
-    final fade = (1 - ((t - 0.75) / 0.25).clamp(0.0, 1.0));
+    final band = tile * 1.15;
+    final fade = 1 - ((t - 0.7) / 0.3).clamp(0.0, 1.0);
 
-    // Packed snow body behind the fronts
-    final body = Rect.fromLTRB(l, -bandH / 2, r, bandH / 2);
+    // 1. Frost sheet left behind: icy body that thins out toward the centre
+    final sheet = Rect.fromLTRB(l, -band / 2, r, band / 2);
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = LinearGradient(
         begin: Alignment.topCenter,
         end: Alignment.bottomCenter,
         colors: [
-          pal.light.withValues(alpha: 0),
-          pal.core.withValues(alpha: 0.55 * fade),
-          pal.light.withValues(alpha: 0.4 * fade),
-          pal.mid.withValues(alpha: 0),
+          frost.light.withValues(alpha: 0),
+          frost.light.withValues(alpha: 0.35 * fade),
+          pal.core.withValues(alpha: 0.6 * fade),
+          frost.mid.withValues(alpha: 0.45 * fade),
+          frost.dark.withValues(alpha: 0),
         ],
-      ).createShader(body);
-    canvas.drawRect(body, paint);
+        stops: const [0.0, 0.25, 0.55, 0.82, 1.0],
+      ).createShader(sheet);
+    canvas.drawRect(sheet, paint);
     paint.shader = null;
 
-    // Wave crests at each front + rolling boulders
-    for (final dir in [-1.0, 1.0]) {
-      final x = dir < 0 ? l : r;
-      final edgeReached = dir < 0 ? x <= left + 1 : x >= right - 1;
-      if (edgeReached) continue;
-      PixelFx.bloom(canvas, paint, Offset(x, 0), 26, pal.core, 0.7 * fade);
-      for (int i = 0; i < 7; i++) {
-        final h = PixelFx.hash(i, dir.toInt() + 3);
-        final p = Offset(
-          x - dir * h * 26,
-          (h - 0.5) * bandH * 1.3 - sin(active * 18 + i) * 3,
-        );
-        PixelFx.pixel(
-          canvas,
-          paint,
-          p,
-          3 + h * 5,
-          (i.isEven ? pal.core : pal.light).withValues(alpha: fade),
-          highlight: pal.mid.withValues(alpha: fade * 0.6),
-        );
-      }
-    }
-    // Speed lines
+    // Packed-snow floor line with a crisp highlight
     paint
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..color = Colors.white.withValues(alpha: 0.55 * fade);
+      ..strokeCap = StrokeCap.square
+      ..strokeWidth = max(1.5, tile * 0.12)
+      ..color = pal.core.withValues(alpha: 0.85 * fade);
+    canvas.drawLine(Offset(l, band * 0.36), Offset(r, band * 0.36), paint);
+    paint
+      ..strokeWidth = 1
+      ..color = frost.mid.withValues(alpha: 0.7 * fade);
+    canvas.drawLine(Offset(l, band * 0.46), Offset(r, band * 0.46), paint);
+
+    // Glitter: deterministic twinkling crystals on the trail
+    final span = right - left;
+    final count = (span / (tile * 0.55)).clamp(8, 60).toInt();
+    for (int i = 0; i < count; i++) {
+      final h = PixelFx.hash(i, _seed + 21);
+      final x = left + (i + h) / count * span;
+      if (x < l || x > r) continue;
+      final y = (PixelFx.hash(i, 5) - 0.5) * band * 0.7;
+      final tw = 0.5 + 0.5 * sin(active * 14 + i * 1.7);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        Offset(x, y),
+        max(1.5, tile * (0.08 + tw * 0.08)),
+        (i % 3 == 0 ? pal.core : frost.light).withValues(alpha: fade * tw),
+      );
+    }
+
+    // 2. Rolling waves at both fronts
+    for (final dir in [-1.0, 1.0]) {
+      final x = dir < 0 ? l : r;
+      final edge = dir < 0 ? left : right;
+      // Once a wave hits the wall it bursts into a dust cloud and collapses.
+      final overshoot = (front - edge.abs()).clamp(0.0, double.infinity);
+      final crash = (overshoot / (tile * 4)).clamp(0.0, 1.0);
+      final waveA = fade * (1 - crash);
+      _avalancheWave(canvas, paint, Offset(x, 0), dir, band, active, waveA);
+      if (crash > 0) {
+        _avalancheCrash(canvas, paint, Offset(x, 0), dir, band, crash, fade);
+      }
+    }
+  }
+
+  void _avalancheWave(
+    Canvas canvas,
+    Paint paint,
+    Offset at,
+    double dir,
+    double band,
+    double active,
+    double a,
+  ) {
+    if (a <= 0.01) return;
+    final pal = palette;
+    final frost = ElementPalette.frost;
+    final u = tile;
+    final bob = sin(active * 22) * u * 0.06;
+
+    // Glow pushing ahead of the wave
+    PixelFx.bloom(canvas, paint, at + Offset(dir * u * 0.4, -band * 0.2), u * 2.2, frost.light, 0.55 * a);
+
+    // Curling crest silhouette (back slope → peak → curl lip → foot)
+    // Crest rises out of the ground over the first 0.15s.
+    final rise = Curves.easeOutBack.transform((active / 0.15).clamp(0.0, 1.0));
+    Offset p(double fx, double fy) => at +
+        Offset(dir * fx * u, band * 0.5 + (fy - 0.5) * band * rise + bob);
+    final crest = Path()
+      ..moveTo(p(-3.2, 0.5).dx, p(-3.2, 0.5).dy)
+      ..quadraticBezierTo(p(-2.0, 0.2).dx, p(-2.0, 0.2).dy, p(-1.1, -0.55).dx, p(-1.1, -0.55).dy)
+      ..quadraticBezierTo(p(-0.5, -1.15).dx, p(-0.5, -1.15).dy, p(0.25, -0.95).dx, p(0.25, -0.95).dy)
+      ..quadraticBezierTo(p(0.7, -0.75).dx, p(0.7, -0.75).dy, p(0.55, -0.35).dx, p(0.55, -0.35).dy)
+      ..quadraticBezierTo(p(0.1, -0.55).dx, p(0.1, -0.55).dy, p(0.05, -0.1).dx, p(0.05, -0.1).dy)
+      ..quadraticBezierTo(p(0.35, 0.2).dx, p(0.35, 0.2).dy, p(0.45, 0.5).dx, p(0.45, 0.5).dy)
+      ..close();
+    final bounds = crest.getBounds();
+    paint
+      ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
+      ..shader = LinearGradient(
+        begin: Alignment.topCenter,
+        end: Alignment.bottomCenter,
+        colors: [
+          pal.core.withValues(alpha: a),
+          frost.light.withValues(alpha: a * 0.95),
+          frost.mid.withValues(alpha: a * 0.85),
+        ],
+      ).createShader(bounds);
+    canvas.drawPath(crest, paint);
+    paint.shader = null;
+    // Shaded underside of the curl and a bright rim on the lip
+    paint
+      ..style = PaintingStyle.stroke
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..strokeWidth = max(1.2, u * 0.1)
+      ..color = frost.dark.withValues(alpha: 0.55 * a);
+    canvas.drawPath(crest, paint);
+    final lip = Path()
+      ..moveTo(p(-1.1, -0.55).dx, p(-1.1, -0.55).dy)
+      ..quadraticBezierTo(p(-0.5, -1.15).dx, p(-0.5, -1.15).dy, p(0.25, -0.95).dx, p(0.25, -0.95).dy)
+      ..quadraticBezierTo(p(0.7, -0.75).dx, p(0.7, -0.75).dy, p(0.55, -0.35).dx, p(0.55, -0.35).dy);
+    paint
+      ..strokeWidth = max(1.4, u * 0.13)
+      ..color = Colors.white.withValues(alpha: a);
+    canvas.drawPath(lip, paint);
+
+    // Speed streaks trailing behind the crest
+    paint
+      ..strokeCap = StrokeCap.square
+      ..strokeWidth = 1.2;
     for (int i = 0; i < 4; i++) {
-      final y = (i - 1.5) * bandH * 0.28;
-      canvas.drawLine(Offset(l * 0.85, y), Offset(r * 0.85, y), paint);
+      final y = (i - 1.5) * band * 0.22;
+      final len = u * (2.5 + PixelFx.hash(i, (active * 10).floor()) * 2.5);
+      paint.color = Colors.white.withValues(alpha: 0.55 * a);
+      canvas.drawLine(at + Offset(-dir * u * 1.4, y), at + Offset(-dir * (u * 1.4 + len), y), paint);
+    }
+
+    // Tumbling ice boulders at the foot of the wave
+    for (int i = 0; i < 3; i++) {
+      final h = PixelFx.hash(i, _seed + 3);
+      final s = u * (0.32 + h * 0.22);
+      final pos = at + Offset(dir * u * (0.1 - i * 0.75), band * (0.28 - h * 0.15));
+      canvas.save();
+      canvas.translate(pos.dx, pos.dy);
+      canvas.rotate(dir * active * (9 + i * 3));
+      final rect = Rect.fromCenter(center: Offset.zero, width: s, height: s);
+      paint
+        ..style = PaintingStyle.fill
+        ..color = frost.mid.withValues(alpha: a);
+      canvas.drawRect(rect, paint);
+      paint.color = pal.core.withValues(alpha: a);
+      canvas.drawRect(Rect.fromLTWH(rect.left, rect.top, s, s * 0.38), paint);
+      paint.color = frost.dark.withValues(alpha: a * 0.8);
+      canvas.drawRect(Rect.fromLTWH(rect.left, rect.bottom - s * 0.22, s, s * 0.22), paint);
+      canvas.restore();
+    }
+
+    // Snow spray thrown forward and up off the lip, falling back down
+    for (int i = 0; i < 12; i++) {
+      final h1 = PixelFx.hash(i, _seed + 17);
+      final h2 = PixelFx.hash(i + 31, _seed);
+      final life = (active * (2.2 + h1) + h2) % 1.0;
+      final origin = p(0.3, -0.9);
+      final vx = dir * u * (1.2 + h1 * 2.0);
+      final vy = -band * (0.8 + h2 * 0.9);
+      final pos = origin + Offset(vx * life, vy * life + band * 2.4 * life * life);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        pos,
+        max(1.5, u * (0.1 + h2 * 0.12)) * (1 - life * 0.5),
+        (i.isEven ? pal.core : frost.light).withValues(alpha: a * (1 - life)),
+      );
+    }
+    paint
+      ..strokeJoin = StrokeJoin.miter
+      ..strokeCap = StrokeCap.butt;
+  }
+
+  /// Wave hits the board wall: a burst of powder and chunks, then settles.
+  void _avalancheCrash(
+    Canvas canvas,
+    Paint paint,
+    Offset at,
+    double dir,
+    double band,
+    double k,
+    double fade,
+  ) {
+    final pal = palette;
+    final a = (1 - k) * fade;
+    if (a <= 0.01) return;
+    PixelFx.bloom(canvas, paint, at, tile * (1.5 + k * 2.5), pal.core, 0.6 * a);
+    for (int i = 0; i < 14; i++) {
+      final h1 = PixelFx.hash(i, _seed + 51);
+      final h2 = PixelFx.hash(i + 7, _seed + 51);
+      final ang = -pi / 2 - dir * (0.2 + h1 * 1.4);
+      final d = tile * (0.5 + k * (2.0 + h2 * 2.5));
+      final pos = at + Offset(cos(ang) * d, sin(ang) * d + band * 2.0 * k * k);
+      PixelFx.pixel(
+        canvas,
+        paint,
+        pos,
+        max(1.5, tile * (0.12 + h2 * 0.18)),
+        (i.isEven ? pal.core : ElementPalette.frost.light).withValues(alpha: a),
+      );
     }
   }
 
@@ -426,6 +591,7 @@ class FusionCast {
     // Ice sheet
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           pal.core.withValues(alpha: 0.35 * hold),
@@ -593,6 +759,7 @@ class FusionCast {
     paint
       ..style = PaintingStyle.fill
       ..blendMode = PixelFx.glow
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           pal.core.withValues(alpha: a2 * 0.95),
@@ -628,6 +795,7 @@ class FusionCast {
     // Bubbling pool
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           pal.light.withValues(alpha: alpha * 0.6),
@@ -679,6 +847,7 @@ class FusionCast {
     paint
       ..style = PaintingStyle.fill
       ..blendMode = PixelFx.glow
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           pal.core.withValues(alpha: alpha * 0.9),

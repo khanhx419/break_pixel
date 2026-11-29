@@ -925,6 +925,7 @@ class PlayerBall extends GameEntity {
     final auraR = radius * (isDashing ? 1.9 : 1.55);
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           race.themeColor.withValues(alpha: (isDashing ? 0.42 : 0.24) * pulse),
@@ -1438,6 +1439,7 @@ class MistZone {
       final puffR = radius * (0.72 + (i % 2) * 0.18);
       paint
         ..style = PaintingStyle.fill
+        ..color = const Color(0xFFFFFFFF)
         ..shader = RadialGradient(
           colors: [
             const Color(0xFFD9F3F8).withValues(alpha: fade * 0.26),
@@ -1548,6 +1550,7 @@ class OrbitingSpirit {
     // Soft radial aura bloom
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           Colors.white.withValues(alpha: 0.9),
@@ -1727,6 +1730,7 @@ class VoidVortexZone {
     // Lensing core: dark centre, glowing rim
     paint
       ..style = PaintingStyle.fill
+      ..color = const Color(0xFFFFFFFF)
       ..shader = RadialGradient(
         colors: [
           const Color(0xFF05020D).withValues(alpha: fade * 0.95),

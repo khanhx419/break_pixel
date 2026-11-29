@@ -219,4 +219,36 @@ void main() {
     image.dispose();
     picture.dispose();
   });
+  test('Render avalanche sequence on a wide row', () async {
+    const w = 640.0, rowH = 70.0;
+    final ages = [0.2, 0.45, 0.6, 0.8, 1.0, 1.3];
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder);
+    canvas.drawColor(const Color(0xFF101C2A), BlendMode.src);
+    for (int i = 0; i < ages.length; i++) {
+      final center = Offset(w * 0.4, rowH * (i + 0.5));
+      final tile = Paint()..color = const Color(0xFF5A4A3A);
+      for (double x = 0; x < w; x += 22) {
+        canvas.drawRect(Rect.fromLTWH(x + 1, center.dy - 10, 20, 20), tile);
+      }
+      FusionCast(
+          type: ElementType.avalanche,
+          center: center,
+          color: Colors.white,
+          targetId: 'row',
+          tile: 22,
+          board: Rect.fromLTWH(0, center.dy - 11, w, 22),
+        )
+        ..age = ages[i]
+        ..draw(canvas, Paint());
+    }
+    final picture = recorder.endRecording();
+    final image = await picture.toImage(w.toInt(), (rowH * ages.length).toInt());
+    final bytes = await image.toByteData(format: ui.ImageByteFormat.png);
+    final folder = Directory('build/previews')..createSync(recursive: true);
+    await File('${folder.path}/avalanche.png')
+        .writeAsBytes(bytes!.buffer.asUint8List());
+    image.dispose();
+    picture.dispose();
+  });
 }
